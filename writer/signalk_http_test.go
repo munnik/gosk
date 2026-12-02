@@ -157,6 +157,34 @@ var _ = Describe("SignalK REST API", func() {
 		Expect(response.StatusCode).To(Equal(http.StatusNotFound), "not a key of the specification")
 	})
 
+	It("survives odd paths", func() {
+		for _, path := range []string{
+			"/signalk/v1/api/vessels/self/navigation/speedOverGround/meta/-1",
+			"/signalk/v1/api/vessels/self/navigation/speedOverGround/meta/units/0",
+			"/signalk/v1/api/vessels//navigation",
+			"/signalk/v1/api/vessels/urn:mrn:imo:mmsi:244000001%2Fx",
+			"/signalk/v1/api/vessels/~1",
+			"/signalk/v1/api/vessels/self/navigation/speedOverGround/value/x",
+		} {
+			response, _ := get(path)
+			Expect(response.StatusCode).To(Equal(http.StatusNotFound), path)
+		}
+		// an encoded id resolves to the one key
+		_, body := get("/signalk/v1/api/vessels/urn%3Amrn%3Aimo%3Ammsi%3A244000001/name")
+		Expect(body).To(Equal(`"Lambert"`))
+	})
+
+	It("answers access requests with 501", func() {
+		mux := http.NewServeMux()
+		mux.HandleFunc(SignalKAccessPath, serveAuth)
+		access := httptest.NewServer(mux)
+		defer access.Close()
+		response, err := http.Post(access.URL+"/signalk/v1/access/requests", "application/json", strings.NewReader(`{"clientId":"1234","description":"a device"}`))
+		Expect(err).ShouldNot(HaveOccurred())
+		response.Body.Close()
+		Expect(response.StatusCode).To(Equal(http.StatusNotImplemented))
+	})
+
 	It("answers a PUT with the envelope that says it does not act on them", func() {
 		request, _ := http.NewRequest(http.MethodPut, ts.URL+"/signalk/v1/api/vessels/self/steering/autopilot/target/headingTrue", strings.NewReader(`{"value": 1.52}`))
 		response, err := http.DefaultClient.Do(request)

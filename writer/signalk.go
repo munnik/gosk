@@ -76,6 +76,7 @@ func (w *SignalKWriter) WriteMapped(subscriber *nanomsg.Subscriber[message.Mappe
 	http.HandleFunc(SignalKHTTPPath, w.serveFullDataModel)
 	http.HandleFunc(strings.TrimSuffix(SignalKHTTPPath, "/"), w.serveFullDataModel)
 	http.HandleFunc(SignalKAuthPath, serveAuth)
+	http.HandleFunc(SignalKAccessPath, serveAuth)
 	http.HandleFunc(SignalKSnapshotPath, serveNotImplemented)
 	http.HandleFunc(SignalKSnapshotPath+"/", serveNotImplemented)
 	http.HandleFunc(SignalKPlaybackPath, serveNotImplemented)

@@ -32,7 +32,7 @@ Transporters move (subsets) of mapped data from one network to another network. 
 
 #### 1.1.6. Publish
 
-A publisher can provide the mapped data to other applications in different data formats and transport protocols. Currently a publisher for [SignalK REST API](https://signalk.org/specification/1.4.0/doc/rest_api.html) and [SignalK Streaming API](https://signalk.org/specification/1.4.0/doc/streaming_api.html).
+A publisher can provide the mapped data to other applications in different data formats and transport protocols. Currently a publisher for the [Signal K REST API](https://signalk.org/specification/1.7.0/doc/rest_api.html), the [Signal K Streaming API](https://signalk.org/specification/1.7.0/doc/streaming_api.html) with its subscription protocol, and the History API; see [SIGNALK_SERVER.md](SIGNALK_SERVER.md) for what it serves and what it leaves out.
 
 ### 1.2. Communication between micro services
 

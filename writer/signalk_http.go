@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/Jeffail/gabs"
@@ -82,17 +83,20 @@ func (w *SignalKWriter) serveFullDataModel(rw http.ResponseWriter, r *http.Reque
 
 	jsonObj := w.fullDataModel(mapped)
 
-	searchPath := strings.Trim(strings.TrimPrefix(r.URL.Path, strings.TrimSuffix(SignalKHTTPPath, "/")), "/")
+	// The path is split before it is unescaped, so an id with an encoded
+	// slash stays one segment.
+	searchPath := strings.Trim(strings.TrimPrefix(r.URL.EscapedPath(), strings.TrimSuffix(SignalKHTTPPath, "/")), "/")
 	if searchPath != "" {
 		segments := strings.Split(searchPath, "/")
+		for i, segment := range segments {
+			if unescaped, err := url.PathUnescape(segment); err == nil {
+				segments[i] = unescaped
+			}
+		}
 		if len(segments) >= 2 && segments[0] == "vessels" && segments[1] == "self" {
 			segments[1] = w.selfId()
 		}
-		for i, segment := range segments {
-			// the ~ and / escapes of RFC 6901, in case an id has them
-			segments[i] = strings.NewReplacer("~", "~0", "/", "~1").Replace(segment)
-		}
-		found, err := jsonObj.JSONPointer("/" + strings.Join(segments, "/"))
+		found, err := jsonPointer(jsonObj, segments)
 		if err != nil {
 			// the meta of a key the specification defines is served even
 			// when no value has ever been seen for it
@@ -112,6 +116,23 @@ func (w *SignalKWriter) serveFullDataModel(rw http.ResponseWriter, r *http.Reque
 	}
 	rw.Header().Set("Content-Type", "application/json")
 	fmt.Fprint(rw, jsonObj.String())
+}
+
+// jsonPointer is the part of obj at segments, each one a key (or an index
+// into an enum array). gabs escapes nothing and panics on a negative
+// index, so the segments are escaped here (the ~ and / of RFC 6901) and a
+// panic is a not-found.
+func jsonPointer(obj *gabs.Container, segments []string) (found *gabs.Container, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			found, err = nil, fmt.Errorf("no such path: %v", recovered)
+		}
+	}()
+	escaped := make([]string, len(segments))
+	for i, segment := range segments {
+		escaped[i] = strings.NewReplacer("~", "~0", "/", "~1").Replace(segment)
+	}
+	return obj.JSONPointer("/" + strings.Join(escaped, "/"))
 }
 
 // selfId is the key of the vessel in the vessels object: the configured

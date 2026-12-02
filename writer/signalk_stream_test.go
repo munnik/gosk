@@ -109,7 +109,9 @@ var _ = Describe("SignalK stream over a socket", func() {
 		h.Broadcast(mapped("vessels.urn:mrn:imo:mmsi:244000002", "navigation.speedOverGround", 3.0))
 		h.Broadcast(mapped(self, "navigation.courseOverGroundTrue", 1.0))
 		Eventually(c.paths).Should(Equal([]string{"navigation.speedOverGround", "navigation.courseOverGroundTrue"}))
-		delta := c.received()[3]
+		received := c.received()
+		delta := received[len(received)-1]
+		Expect(received[len(received)-2]["updates"].([]interface{})[0].(map[string]interface{})).To(HaveKey("meta"), "the meta of the new leaf first")
 		Expect(delta["context"]).To(Equal(self))
 		update := delta["updates"].([]interface{})[0].(map[string]interface{})
 		Expect(update["$source"]).To(Equal("GPS"))

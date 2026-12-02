@@ -28,6 +28,20 @@ var _ = Describe("SignalK metadata", func() {
 		Expect(meta).NotTo(HaveKey("units"))
 		Expect(meta["description"]).NotTo(BeEmpty())
 
+		// a literal key wins over a placeholder that would match it too
+		meta, ok = metaFor("environment.inside.temperature")
+		Expect(ok).To(BeTrue())
+		Expect(meta["description"]).To(Equal("Temperature"))
+		meta, ok = metaFor("environment.inside.engineRoom.temperature")
+		Expect(ok).To(BeTrue())
+		Expect(meta["units"]).To(Equal("K"))
+
+		// a placeholder only stands for what the schema lets it
+		_, ok = metaFor("electrical.ac.shore.phase.Z.current")
+		Expect(ok).To(BeFalse())
+		_, ok = metaFor("tanks.fuel..currentVolume")
+		Expect(ok).To(BeFalse())
+
 		_, ok = metaFor("notifications.connectors.AIS.connected")
 		Expect(ok).To(BeFalse(), "gosk's own path")
 		_, ok = metaFor("navigation.speedOverGroundX")

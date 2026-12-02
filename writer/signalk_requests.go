@@ -26,6 +26,7 @@ import (
 //   - history snapshot and playback: 501, which the specification allows.
 const (
 	SignalKAuthPath     = "/signalk/v1/auth/"
+	SignalKAccessPath   = "/signalk/v1/access/"
 	SignalKSnapshotPath = "/signalk/v1/snapshot"
 	SignalKPlaybackPath = "/signalk/v1/playback"
 
@@ -62,7 +63,9 @@ func servePut(rw http.ResponseWriter, r *http.Request) {
 	writeResponse(rw, completed("", http.StatusMethodNotAllowed, putMessage))
 }
 
-// serveAuth answers the login, validate and logout endpoints.
+// serveAuth answers the login, validate and logout endpoints, and the
+// access requests of devices (access_requests.html), with the 501 the
+// specification wants from a server without authentication.
 func serveAuth(rw http.ResponseWriter, r *http.Request) {
 	writeResponse(rw, completed("", http.StatusNotImplemented, authMessage))
 }

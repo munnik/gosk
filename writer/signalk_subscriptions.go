@@ -231,7 +231,13 @@ type client struct {
 	inbox         chan inboxItem
 	// cached gives the current values for the sendCachedValues option
 	// on subscribe; nil when the client turned it off.
-	cached   func() []message.SingleValueMapped
+	cached func() []message.SingleValueMapped
+	// metaSent remembers the leaves (context|path) whose meta this
+	// connection has had, so the meta goes before the first value of a
+	// leaf and not again: a server that sends meta must send it for every
+	// leaf a client subscribes to, before or with its values, and only
+	// again when it changes, which the specification's meta never does.
+	metaSent map[string]bool
 	done     chan struct{}
 	stopOnce sync.Once
 	// pendingWrites counts frames handed to the connection and not yet
@@ -250,6 +256,7 @@ func newClient(name, selfContext string, conn sender, cached func() []message.Si
 		states:      make(map[string]*pathState),
 		inbox:       make(chan inboxItem, subscriptionQueueLength),
 		cached:      cached,
+		metaSent:    make(map[string]bool),
 		done:        make(chan struct{}),
 		written:     make(chan error, maxPendingWrites+1),
 		clock:       realClock{},
@@ -616,11 +623,9 @@ func (c *client) unsubscribe(context, path string) {
 }
 
 // sendCached offers the current values covered by the new subscriptions,
-// so a client has every value at once rather than when it next changes,
-// preceded by the meta of those leaves: a server that sends meta deltas
-// must send the meta of every leaf a client subscribes to, before or with
-// its values. The values go through the timing like any other, so a
-// fixed subscription waits for its beat even here.
+// so a client has every value at once rather than when it next changes.
+// The values go through the timing like any other, so a fixed
+// subscription waits for its beat even here.
 func (c *client) sendCached(values []message.SingleValueMapped, added []subscription) {
 	// one message per context, since a Mapped has one; a cache with
 	// several (?subscribe=all) gives several
@@ -641,19 +646,30 @@ func (c *client) sendCached(values []message.SingleValueMapped, added []subscrip
 		}
 	}
 	for _, context := range order {
-		d := byContext[context]
-		if payload, ok := metaDelta(d); ok {
-			c.write(payload)
-		}
-		c.handleMessage(d)
+		c.handleMessage(byContext[context])
 	}
 }
 
 // send writes values as one Signal K delta per context, each value its
-// own update since each has its own source and timestamp.
+// own update since each has its own source and timestamp, preceded by a
+// meta delta for the leaves this connection has not had the meta of yet.
 func (c *client) send(values []message.SingleValueMapped) {
 	if len(values) == 0 {
 		return
+	}
+	var firstSeen []message.SingleValueMapped
+	for _, v := range values {
+		key := v.Context + "|" + v.Path
+		if c.metaSent[key] {
+			continue
+		}
+		c.metaSent[key] = true
+		firstSeen = append(firstSeen, v)
+	}
+	for _, payload := range metaDeltas(firstSeen) {
+		if !c.write(payload) {
+			return
+		}
 	}
 	for _, payload := range deltas(values) {
 		if !c.write(payload) {
@@ -701,30 +717,39 @@ type metaDeltaMessage struct {
 	Updates []metaUpdate `json:"updates"`
 }
 
-// metaDelta is the meta delta for the leaves of m that the specification
-// defines, false when it defines none of them.
-func metaDelta(m *message.Mapped) ([]byte, bool) {
-	update := metaUpdate{Timestamp: time.Now().UTC()}
-	seen := make(map[string]bool)
-	for _, u := range m.Updates {
-		for _, v := range u.Values {
-			if v.Path == "" || seen[v.Path] {
-				continue
-			}
-			seen[v.Path] = true
-			if meta, ok := metaFor(v.Path); ok {
-				update.Meta = append(update.Meta, deltaValue{Path: v.Path, Value: meta})
-			}
+// metaDeltas are the meta deltas, one per context, for the leaves among
+// values that the specification defines; none for values it defines none
+// of.
+func metaDeltas(values []message.SingleValueMapped) [][]byte {
+	order := make([]string, 0)
+	byContext := make(map[string]*metaUpdate)
+	now := time.Now().UTC()
+	for _, v := range values {
+		if v.Path == "" {
+			continue
 		}
+		meta, ok := metaFor(v.Path)
+		if !ok {
+			continue
+		}
+		update := byContext[v.Context]
+		if update == nil {
+			update = &metaUpdate{Timestamp: now}
+			byContext[v.Context] = update
+			order = append(order, v.Context)
+		}
+		update.Meta = append(update.Meta, deltaValue{Path: v.Path, Value: meta})
 	}
-	if len(update.Meta) == 0 {
-		return nil, false
+	result := make([][]byte, 0, len(order))
+	for _, context := range order {
+		payload, err := json.Marshal(metaDeltaMessage{Context: context, Updates: []metaUpdate{*byContext[context]}})
+		if err != nil {
+			logger.GetLogger().Warn("Could not marshal a meta delta", zap.Error(err))
+			continue
+		}
+		result = append(result, payload)
 	}
-	payload, err := json.Marshal(metaDeltaMessage{Context: m.Context, Updates: []metaUpdate{update}})
-	if err != nil {
-		return nil, false
-	}
-	return payload, true
+	return result
 }
 
 type deltaUpdate struct {

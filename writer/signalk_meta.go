@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 )
@@ -30,14 +31,28 @@ var (
 	signalKMetaOnce  sync.Once
 	signalKMetaTable []metaEntry
 	signalKMetaCache sync.Map // path -> map[string]interface{} or nil
-	metaPlaceholder  = regexp.MustCompile(`^(RegExp|\[A-Za-z0-9\]\+|\(single\)\|\(\[A-C\]\))$`)
+
+	// metaPlaceholders are the schema's placeholder segments and what a
+	// real segment must look like to stand in for one: an instance id
+	// (the schema's patternProperties keys), an alphanumeric name, an
+	// electrical phase.
+	metaPlaceholders = map[string]*regexp.Regexp{
+		"RegExp":           regexp.MustCompile(`^[A-Za-z0-9_.:-]+$`),
+		"[A-Za-z0-9]+":     regexp.MustCompile(`^[A-Za-z0-9]+$`),
+		"(single)|([A-C])": regexp.MustCompile(`^(single|[A-C])$`),
+	}
 )
 
 type metaEntry struct {
-	segments []string
-	meta     map[string]interface{}
+	segments     []string
+	placeholders int
+	meta         map[string]interface{}
 }
 
+// loadSignalKMeta reads the table, the entries with the fewest
+// placeholders first so that a literal key wins over a pattern that would
+// also match it (environment.inside.temperature over
+// environment.inside.[A-Za-z0-9]+), and the order is the same every time.
 func loadSignalKMeta() {
 	var raw map[string]map[string]interface{}
 	if err := json.Unmarshal(signalKMetaJSON, &raw); err != nil {
@@ -45,8 +60,20 @@ func loadSignalKMeta() {
 	}
 	signalKMetaTable = make([]metaEntry, 0, len(raw))
 	for path, meta := range raw {
-		signalKMetaTable = append(signalKMetaTable, metaEntry{segments: strings.Split(path, "."), meta: meta})
+		entry := metaEntry{segments: strings.Split(path, "."), meta: meta}
+		for _, segment := range entry.segments {
+			if _, ok := metaPlaceholders[segment]; ok {
+				entry.placeholders++
+			}
+		}
+		signalKMetaTable = append(signalKMetaTable, entry)
 	}
+	sort.Slice(signalKMetaTable, func(i, j int) bool {
+		if signalKMetaTable[i].placeholders != signalKMetaTable[j].placeholders {
+			return signalKMetaTable[i].placeholders < signalKMetaTable[j].placeholders
+		}
+		return strings.Join(signalKMetaTable[i].segments, ".") < strings.Join(signalKMetaTable[j].segments, ".")
+	})
 }
 
 // metaFor is the specification's metadata of a path: units (when it is a
@@ -80,7 +107,11 @@ func metaMatches(pattern, segments []string) bool {
 		return false
 	}
 	for i, p := range pattern {
-		if p != segments[i] && !metaPlaceholder.MatchString(p) {
+		if p == segments[i] {
+			continue
+		}
+		placeholder, ok := metaPlaceholders[p]
+		if !ok || !placeholder.MatchString(segments[i]) {
 			return false
 		}
 	}

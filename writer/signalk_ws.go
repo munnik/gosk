@@ -2,7 +2,6 @@ package writer
 
 import (
 	"encoding/json"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,6 +22,17 @@ const (
 	sessionSubscribe        = "subscribe"
 	sessionSendCachedValues = "sendCachedValues"
 )
+
+// helloMessage is what the server says first on a new connection
+// (streaming_api.html): the roles and the Signal K version it must give,
+// the name, self and timestamp it may.
+type helloMessage struct {
+	Name      string   `json:"name"`
+	Version   string   `json:"version"`
+	Timestamp string   `json:"timestamp"`
+	Self      string   `json:"self"`
+	Roles     []string `json:"roles"`
+}
 
 type Handler struct {
 	w        *SignalKWriter
@@ -84,10 +94,14 @@ func (h *Handler) OnOpen(socket *gws.Conn) {
 		zap.String("Name", name),
 	)
 	// The hello, which the specification has the server send first.
-	socket.WriteMessage(
-		gws.OpcodeText,
-		[]byte(fmt.Sprintf(`{"name":"%s","version":"%s","timestamp":"%s","self":"%s","roles":["master","main"]}`, SignalKServerId, SignalKVersion, time.Now().UTC().Format(time.RFC3339), h.w.config.SelfContext)),
-	)
+	hello, _ := json.Marshal(helloMessage{
+		Name:      SignalKServerId,
+		Version:   SignalKVersion,
+		Timestamp: time.Now().UTC().Format(time.RFC3339),
+		Self:      h.w.config.SelfContext,
+		Roles:     []string{"master", "main"},
+	})
+	socket.WriteMessage(gws.OpcodeText, hello)
 
 	mode, _ := socket.Session().Load(sessionSubscribe)
 	cached := h.w.cachedValues

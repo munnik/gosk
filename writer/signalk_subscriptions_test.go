@@ -171,10 +171,10 @@ var _ = Describe("SignalK stream subscriptions", func() {
 		It("unsubscribes everything with the wildcards, the default stream included", func() {
 			start("self", nil)
 			c.offer(mapped(self, "navigation.speedOverGround", 1.0))
-			Eventually(rec.count).Should(Equal(1))
+			Eventually(rec.values).Should(HaveLen(1))
 			c.control(request(`{"context":"*","unsubscribe":[{"path":"*"}]}`))
 			c.offer(mapped(self, "navigation.speedOverGround", 2.0))
-			Consistently(rec.count, "50ms").Should(Equal(1))
+			Consistently(rec.values, "50ms").Should(HaveLen(1))
 		})
 
 		It("unsubscribes one subscription by its own patterns", func() {
@@ -385,6 +385,21 @@ var _ = Describe("SignalK stream subscriptions", func() {
 		It("sends nothing when the client turned it off", func() {
 			start("self", nil)
 			Consistently(rec.count, "50ms").Should(Equal(0))
+		})
+
+		It("sends the meta of a leaf before its first value, whether cached or live, and once", func() {
+			start("self", nil)
+			c.offer(mapped(self, "navigation.speedOverGround", 1.0))
+			c.offer(mapped(self, "navigation.speedOverGround", 2.0))
+			c.offer(mapped(self, "notifications.connectors.AIS.connected", true))
+			Eventually(rec.values).Should(HaveLen(3))
+			Expect(rec.count()).To(Equal(4), "one meta delta, three value deltas")
+			var meta map[string]interface{}
+			rec.mu.Lock()
+			first := rec.payloads[0]
+			rec.mu.Unlock()
+			Expect(json.Unmarshal(first, &meta)).To(Succeed())
+			Expect(meta["updates"].([]interface{})[0].(map[string]interface{})["meta"]).To(HaveLen(1))
 		})
 	})
 

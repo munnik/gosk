@@ -70,8 +70,7 @@ func (w *SignalKWriter) serveEndpoints(rw http.ResponseWriter, r *http.Request) 
 // and path, so a leaf never has the multiple-source values object.
 func (w *SignalKWriter) serveFullDataModel(rw http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		rw.Header().Set("Allow", http.MethodGet)
-		http.Error(rw, "only GET is supported", http.StatusMethodNotAllowed)
+		servePut(rw, r)
 		return
 	}
 	mapped, err := w.cache.ReadMapped("")

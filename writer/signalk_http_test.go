@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"time"
 
 	"github.com/munnik/gosk/config"
@@ -36,6 +37,9 @@ var _ = Describe("SignalK REST API", func() {
 		mux.HandleFunc(SignalKEndpointsPath, w.serveEndpoints)
 		mux.HandleFunc(SignalKHTTPPath, w.serveFullDataModel)
 		mux.HandleFunc("/signalk/v1/api", w.serveFullDataModel)
+		mux.HandleFunc(SignalKAuthPath, serveAuth)
+		mux.HandleFunc(SignalKSnapshotPath+"/", serveNotImplemented)
+		mux.HandleFunc(SignalKPlaybackPath, serveNotImplemented)
 		ts = httptest.NewServer(mux)
 
 		w.updateFullDataModel(mapped(self, "navigation.speedOverGround", "GPS", 2.5))
@@ -153,14 +157,41 @@ var _ = Describe("SignalK REST API", func() {
 		Expect(response.StatusCode).To(Equal(http.StatusNotFound), "not a key of the specification")
 	})
 
-	It("answers anything but GET with 405", func() {
-		for _, path := range []string{"/signalk", "/signalk/v1/api/vessels/self/navigation/speedOverGround"} {
-			request, _ := http.NewRequest(http.MethodPut, ts.URL+path, nil)
+	It("answers a PUT with the envelope that says it does not act on them", func() {
+		request, _ := http.NewRequest(http.MethodPut, ts.URL+"/signalk/v1/api/vessels/self/steering/autopilot/target/headingTrue", strings.NewReader(`{"value": 1.52}`))
+		response, err := http.DefaultClient.Do(request)
+		Expect(err).ShouldNot(HaveOccurred())
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		Expect(response.StatusCode).To(Equal(http.StatusMethodNotAllowed))
+		Expect(response.Header.Get("Allow")).To(Equal("GET"))
+		Expect(response.Header.Get("Content-Type")).To(Equal("application/json"))
+		Expect(body).To(MatchJSON(`{"state":"COMPLETED","statusCode":405,"result":405,"message":"gosk only reports what the vessel's instruments say, it does not act on PUT requests"}`))
+
+		request, _ = http.NewRequest(http.MethodPut, ts.URL+"/signalk", nil)
+		response, err = http.DefaultClient.Do(request)
+		Expect(err).ShouldNot(HaveOccurred())
+		response.Body.Close()
+		Expect(response.StatusCode).To(Equal(http.StatusMethodNotAllowed))
+	})
+
+	It("answers the authentication endpoints with 501, as a server without authentication must", func() {
+		for method, path := range map[string]string{http.MethodPost: "/signalk/v1/auth/login", "PATCH": "/signalk/v1/auth/validate", http.MethodPut: "/signalk/v1/auth/logout"} {
+			request, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(`{"username":"me","password":"secret"}`))
 			response, err := http.DefaultClient.Do(request)
 			Expect(err).ShouldNot(HaveOccurred())
+			body, _ := io.ReadAll(response.Body)
 			response.Body.Close()
-			Expect(response.StatusCode).To(Equal(http.StatusMethodNotAllowed), path)
-			Expect(response.Header.Get("Allow")).To(Equal("GET"))
+			Expect(response.StatusCode).To(Equal(http.StatusNotImplemented), path)
+			Expect(body).To(MatchJSON(`{"state":"COMPLETED","statusCode":501,"result":501,"message":"gosk does not implement authentication"}`))
+		}
+	})
+
+	It("answers snapshot and playback with 501", func() {
+		for _, path := range []string{"/signalk/v1/snapshot/vessels/self?time=2026-12-02T10:00:00Z", "/signalk/v1/playback?startTime=2026-12-02T10:00:00Z"} {
+			response, body := get(path)
+			Expect(response.StatusCode).To(Equal(http.StatusNotImplemented), path)
+			Expect(body).To(ContainSubstring(`"statusCode":501`))
 		}
 	})
 })

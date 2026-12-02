@@ -126,12 +126,14 @@ func (h *Handler) OnPong(socket *gws.Conn, payload []byte) {
 }
 
 // OnMessage handles what a client sends: subscribe and unsubscribe
-// requests go to the connection's scheduler, anything else is logged.
+// requests go to the connection's scheduler, requests gosk cannot act on
+// get the specification's answer (see signalk_requests.go), anything else
+// is logged.
 func (h *Handler) OnMessage(socket *gws.Conn, m *gws.Message) {
 	defer m.Close()
 	name := h.getName(socket)
-	var request subscribeRequest
-	if err := json.Unmarshal(m.Bytes(), &request); err != nil {
+	var parsed clientMessage
+	if err := json.Unmarshal(m.Bytes(), &parsed); err != nil {
 		logger.GetLogger().Warn(
 			"Received a message from the client that is not JSON",
 			zap.String("Name", name),
@@ -140,17 +142,36 @@ func (h *Handler) OnMessage(socket *gws.Conn, m *gws.Message) {
 		)
 		return
 	}
-	if len(request.Subscribe) == 0 && len(request.Unsubscribe) == 0 {
-		logger.GetLogger().Info(
-			"Received a message from the client that is not a subscription request",
-			zap.String("Name", name),
-			zap.ByteString("Message", m.Bytes()),
-		)
+	if parsed.isSubscription() {
+		var request subscribeRequest
+		if err := json.Unmarshal(m.Bytes(), &request); err != nil {
+			logger.GetLogger().Warn(
+				"Received a subscription request that does not parse",
+				zap.String("Name", name),
+				zap.ByteString("Message", m.Bytes()),
+				zap.Error(err),
+			)
+			return
+		}
+		if c, ok := h.clients.Load(name); ok {
+			c.control(request)
+		}
 		return
 	}
-	if c, ok := h.clients.Load(name); ok {
-		c.control(request)
+	if r, ok := parsed.answer(); ok {
+		reply(socket, r)
+		return
 	}
+	if parsed.Updates != nil {
+		// a delta from the client: the specification does not say what a
+		// server does with one, and gosk stores nothing a client says
+		return
+	}
+	logger.GetLogger().Info(
+		"Received a message from the client that is not a request",
+		zap.String("Name", name),
+		zap.ByteString("Message", m.Bytes()),
+	)
 }
 
 // Broadcast offers a message to every connection's scheduler, which

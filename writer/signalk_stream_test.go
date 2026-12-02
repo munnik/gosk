@@ -141,10 +141,32 @@ var _ = Describe("SignalK stream over a socket", func() {
 			return len(c.paths()) - before
 		}).Should(Equal(0))
 
-		// a message that is not a subscription request is ignored
-		Expect(socket.WriteString(`{"put":{"path":"a.b","value":1}}`)).To(Succeed())
+		// a message that is not a request at all is ignored
 		Expect(socket.WriteString(`not json`)).To(Succeed())
+		Expect(socket.WriteString(`{"context":"vessels.self","updates":[{"values":[{"path":"a.b","value":1}]}]}`)).To(Succeed())
+		Expect(socket.WriteString(`{"hello":"there"}`)).To(Succeed())
 		Consistently(c.received, "50ms").Should(HaveLen(len(c.received())))
+	})
+
+	It("answers requests it cannot act on with the specification's envelope", func() {
+		c, socket := connect("?subscribe=none&sendCachedValues=false")
+		Eventually(c.received).Should(HaveLen(1))
+		Expect(socket.WriteString(`{"requestId":"6b0e776f-811a-4b35-980e-b93405371bc5","context":"vessels.self","put":{"path":"steering.autopilot.target.headingTrue","value":1.52}}`)).To(Succeed())
+		Eventually(c.received).Should(HaveLen(2))
+		Expect(c.received()[1]).To(Equal(map[string]interface{}{
+			"requestId": "6b0e776f-811a-4b35-980e-b93405371bc5", "state": "COMPLETED", "statusCode": 405.0, "result": 405.0,
+			"message": "gosk only reports what the vessel's instruments say, it does not act on PUT requests",
+		}))
+		Expect(socket.WriteString(`{"requestId":"1234","login":{"username":"john","password":"doe"}}`)).To(Succeed())
+		Eventually(c.received).Should(HaveLen(3))
+		Expect(c.received()[2]["statusCode"]).To(Equal(501.0))
+		Expect(c.received()[2]["result"]).To(Equal(501.0))
+		Expect(socket.WriteString(`{"requestId":"1234","query":true}`)).To(Succeed())
+		Eventually(c.received).Should(HaveLen(4))
+		Expect(c.received()[3]["statusCode"]).To(Equal(404.0))
+		Expect(socket.WriteString(`{"logout":{"token":"x"}}`)).To(Succeed())
+		Eventually(c.received).Should(HaveLen(5))
+		Expect(c.received()[4]).NotTo(HaveKey("requestId"))
 	})
 
 	It("refuses streaming options it does not support", func() {

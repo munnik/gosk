@@ -75,6 +75,10 @@ func (w *SignalKWriter) WriteMapped(subscriber *nanomsg.Subscriber[message.Mappe
 	// same document.
 	http.HandleFunc(SignalKHTTPPath, w.serveFullDataModel)
 	http.HandleFunc(strings.TrimSuffix(SignalKHTTPPath, "/"), w.serveFullDataModel)
+	http.HandleFunc(SignalKAuthPath, serveAuth)
+	http.HandleFunc(SignalKSnapshotPath, serveNotImplemented)
+	http.HandleFunc(SignalKSnapshotPath+"/", serveNotImplemented)
+	http.HandleFunc(SignalKPlaybackPath, serveNotImplemented)
 	history := newHistoryHandler(w.config.SelfContext, w.database)
 	http.Handle(SignalKHistoryV1Path, history)
 	http.Handle(SignalKHistoryV2Path, history)

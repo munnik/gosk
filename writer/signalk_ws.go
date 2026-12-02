@@ -15,30 +15,61 @@ import (
 const (
 	PingInterval = 5 * time.Second
 	PingWait     = 10 * time.Second
+
+	// The per-connection options the stream URL carries, stored in the
+	// socket's session by the HTTP handler before the read loop starts
+	// (see SignalKWriter.WriteMapped) and read by OnOpen.
+	sessionName             = "name"
+	sessionSubscribe        = "subscribe"
+	sessionSendCachedValues = "sendCachedValues"
 )
 
 type Handler struct {
 	w        *SignalKWriter
 	sessions *gws.ConcurrentMap[string, *gws.Conn]
+	clients  *gws.ConcurrentMap[string, *client]
 }
 
 func NewHanlder(w *SignalKWriter) *Handler {
-	result := &Handler{w: w, sessions: gws.NewConcurrentMap[string, *gws.Conn]()}
+	result := &Handler{
+		w:        w,
+		sessions: gws.NewConcurrentMap[string, *gws.Conn](),
+		clients:  gws.NewConcurrentMap[string, *client](),
+	}
 	go result.ping()
 
 	return result
 }
 
 func (h *Handler) getName(socket *gws.Conn) string {
-	name, exist := socket.Session().Load("name")
+	name, exist := socket.Session().Load(sessionName)
 	if exist {
 		return name.(string)
 	} else {
 		name = uuid.Must(uuid.NewUUID()).String()
-		socket.Session().Store("name", name)
+		socket.Session().Store(sessionName, name)
 	}
 
 	return name.(string)
+}
+
+// gwsSender adapts a gws connection to what the scheduler writes to.
+type gwsSender struct {
+	socket *gws.Conn
+}
+
+func (s gwsSender) send(payload []byte, done func(error)) {
+	s.socket.WriteAsync(gws.OpcodeText, payload, done)
+}
+
+// close disconnects a client the scheduler gave up on. The close frame is
+// written from its own goroutine since WriteClose waits for the write
+// mutex, which the stuck write of a client that stopped reading holds;
+// closing the connection underneath frees that write and ends the read
+// loop, whose OnClose cleans up.
+func (s gwsSender) close(reason string) {
+	go s.socket.WriteClose(1008, []byte(reason))
+	_ = s.socket.NetConn().Close()
 }
 
 func (h *Handler) OnOpen(socket *gws.Conn) {
@@ -52,16 +83,31 @@ func (h *Handler) OnOpen(socket *gws.Conn) {
 		"New websocket connection",
 		zap.String("Name", name),
 	)
+	// The hello, which the specification has the server send first.
 	socket.WriteMessage(
 		gws.OpcodeText,
 		[]byte(fmt.Sprintf(`{"name":"gosk","version":"%s","timestamp":"%s","self":"%s","roles": ["master", "main"]}`, h.w.config.Version, time.Now().UTC().Format(time.RFC3339), h.w.config.SelfContext)),
 	)
+
+	mode, _ := socket.Session().Load(sessionSubscribe)
+	cached := h.w.cachedValues
+	if sendCached, ok := socket.Session().Load(sessionSendCachedValues); ok && sendCached == false {
+		cached = nil
+	}
+	c := newClient(name, h.w.config.SelfContext, gwsSender{socket}, cached)
+	h.clients.Store(name, c)
+	modeString, _ := mode.(string)
+	go c.run(initialSubscriptions(modeString, h.w.config.SelfContext))
 }
 
 func (h *Handler) OnClose(socket *gws.Conn, err error) {
 	name := h.getName(socket)
 	if _, ok := h.sessions.Load(name); ok {
 		h.sessions.Delete(name)
+	}
+	if c, ok := h.clients.Load(name); ok {
+		c.stop()
+		h.clients.Delete(name)
 	}
 	logger.GetLogger().Warn(
 		"Websocket connection closed",
@@ -79,29 +125,39 @@ func (h *Handler) OnPong(socket *gws.Conn, payload []byte) {
 	_ = socket.SetDeadline(time.Now().Add(PingInterval + PingWait))
 }
 
-// handles incomming messages from the client
-func (h *Handler) OnMessage(socket *gws.Conn, message *gws.Message) {
-	defer message.Close()
-	name, _ := socket.Session().Load("name")
-	logger.GetLogger().Info(
-		"Received a message from the client",
-		zap.Any("Name", name),
-		zap.ByteString("Message", message.Bytes()),
-	)
-}
-
-func (h *Handler) Broadcast(message *message.Mapped) {
-	payload, err := json.Marshal(message)
-	if err != nil {
+// OnMessage handles what a client sends: subscribe and unsubscribe
+// requests go to the connection's scheduler, anything else is logged.
+func (h *Handler) OnMessage(socket *gws.Conn, m *gws.Message) {
+	defer m.Close()
+	name := h.getName(socket)
+	var request subscribeRequest
+	if err := json.Unmarshal(m.Bytes(), &request); err != nil {
 		logger.GetLogger().Warn(
-			"Could not marshal the message",
+			"Received a message from the client that is not JSON",
+			zap.String("Name", name),
+			zap.ByteString("Message", m.Bytes()),
 			zap.Error(err),
 		)
+		return
 	}
-	b := gws.NewBroadcaster(gws.OpcodeText, payload)
-	defer b.Close()
-	h.sessions.Range(func(key string, conn *gws.Conn) bool {
-		b.Broadcast(conn, nil)
+	if len(request.Subscribe) == 0 && len(request.Unsubscribe) == 0 {
+		logger.GetLogger().Info(
+			"Received a message from the client that is not a subscription request",
+			zap.String("Name", name),
+			zap.ByteString("Message", m.Bytes()),
+		)
+		return
+	}
+	if c, ok := h.clients.Load(name); ok {
+		c.control(request)
+	}
+}
+
+// Broadcast offers a message to every connection's scheduler, which
+// decides what of it the client gets and when.
+func (h *Handler) Broadcast(m *message.Mapped) {
+	h.clients.Range(func(key string, c *client) bool {
+		c.offer(m)
 		return true
 	})
 }

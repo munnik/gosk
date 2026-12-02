@@ -616,13 +616,16 @@ func (c *client) unsubscribe(context, path string) {
 }
 
 // sendCached offers the current values covered by the new subscriptions,
-// so a client has every value at once rather than when it next changes.
-// The values go through the timing like any other, so a fixed
-// subscription waits for its beat even here.
+// so a client has every value at once rather than when it next changes,
+// preceded by the meta of those leaves: a server that sends meta deltas
+// must send the meta of every leaf a client subscribes to, before or with
+// its values. The values go through the timing like any other, so a
+// fixed subscription waits for its beat even here.
 func (c *client) sendCached(values []message.SingleValueMapped, added []subscription) {
 	// one message per context, since a Mapped has one; a cache with
 	// several (?subscribe=all) gives several
 	byContext := make(map[string]*message.Mapped)
+	order := make([]string, 0)
 	for _, v := range values {
 		for _, s := range added {
 			if s.matches(v.Context, v.Path) {
@@ -630,39 +633,52 @@ func (c *client) sendCached(values []message.SingleValueMapped, added []subscrip
 				if d == nil {
 					d = message.NewMapped().WithContext(v.Context).WithOrigin(v.Origin)
 					byContext[v.Context] = d
+					order = append(order, v.Context)
 				}
 				d.AddUpdate(message.NewUpdate().WithSource(v.Source).WithTimestamp(v.Timestamp).AddValue(message.NewValue().WithPath(v.Path).WithValue(v.Value)))
 				break
 			}
 		}
 	}
-	for _, d := range byContext {
+	for _, context := range order {
+		d := byContext[context]
+		if payload, ok := metaDelta(d); ok {
+			c.write(payload)
+		}
 		c.handleMessage(d)
 	}
 }
 
 // send writes values as one Signal K delta per context, each value its
-// own update since each has its own source and timestamp. A client with
-// too many frames waiting is closed, see maxPendingWrites.
+// own update since each has its own source and timestamp.
 func (c *client) send(values []message.SingleValueMapped) {
 	if len(values) == 0 {
 		return
 	}
 	for _, payload := range deltas(values) {
-		if c.pendingWrites >= maxPendingWrites {
-			logger.GetLogger().Warn("Closing a websocket client that does not keep up", zap.String("Name", c.name), zap.Int("PendingWrites", c.pendingWrites))
-			c.conn.close("client does not keep up")
-			c.stop()
+		if !c.write(payload) {
 			return
 		}
-		c.pendingWrites++
-		c.conn.send(payload, func(err error) {
-			select {
-			case c.written <- err:
-			case <-c.done:
-			}
-		})
 	}
+}
+
+// write queues one frame for the client. A client with too many frames
+// waiting is closed, see maxPendingWrites, and write says so with false.
+func (c *client) write(payload []byte) bool {
+	if c.pendingWrites >= maxPendingWrites {
+		logger.GetLogger().Warn("Closing a websocket client that does not keep up", zap.String("Name", c.name), zap.Int("PendingWrites", c.pendingWrites))
+		c.conn.close("client does not keep up")
+		c.stop()
+		return false
+	}
+	c.pendingWrites++
+	c.conn.send(payload, func(err error) {
+		select {
+		case c.written <- err:
+		case <-c.done:
+		}
+	})
+	return true
 }
 
 // delta is a Signal K delta message as the stream sends it: the fields the
@@ -670,6 +686,45 @@ func (c *client) send(values []message.SingleValueMapped) {
 type delta struct {
 	Context string        `json:"context"`
 	Updates []deltaUpdate `json:"updates"`
+}
+
+// metaUpdate is an update that carries meta instead of values: the full
+// meta of every leaf it names, which is the only form the specification
+// allows (never a partial one).
+type metaUpdate struct {
+	Timestamp time.Time    `json:"timestamp"`
+	Meta      []deltaValue `json:"meta"`
+}
+
+type metaDeltaMessage struct {
+	Context string       `json:"context"`
+	Updates []metaUpdate `json:"updates"`
+}
+
+// metaDelta is the meta delta for the leaves of m that the specification
+// defines, false when it defines none of them.
+func metaDelta(m *message.Mapped) ([]byte, bool) {
+	update := metaUpdate{Timestamp: time.Now().UTC()}
+	seen := make(map[string]bool)
+	for _, u := range m.Updates {
+		for _, v := range u.Values {
+			if v.Path == "" || seen[v.Path] {
+				continue
+			}
+			seen[v.Path] = true
+			if meta, ok := metaFor(v.Path); ok {
+				update.Meta = append(update.Meta, deltaValue{Path: v.Path, Value: meta})
+			}
+		}
+	}
+	if len(update.Meta) == 0 {
+		return nil, false
+	}
+	payload, err := json.Marshal(metaDeltaMessage{Context: m.Context, Updates: []metaUpdate{update}})
+	if err != nil {
+		return nil, false
+	}
+	return payload, true
 }
 
 type deltaUpdate struct {

@@ -100,6 +100,7 @@ var _ = Describe("SignalK REST API", func() {
 				"timestamp": "2026-12-02T10:00:00Z",
 				"$source":   "GPS",
 				"source":    map[string]interface{}{"label": "GPS", "type": "NMEA0183"},
+				"meta":      map[string]interface{}{"units": "m/s", "description": "Vessel speed over ground. If converting from AIS 'HIGH' value, set to 102.2 (Ais max value) and add warning in notifications"},
 			}))
 			position := vessel["navigation"].(map[string]interface{})["position"].(map[string]interface{})
 			Expect(position["value"]).To(Equal(map[string]interface{}{"latitude": 51.7, "longitude": 4.8}))
@@ -122,8 +123,8 @@ var _ = Describe("SignalK REST API", func() {
 
 		_, body = get("/signalk/v1/api/vessels/self/navigation/speedOverGround/value")
 		Expect(body).To(Equal("2.5"))
-		_, body = get("/signalk/v1/api/vessels/self/navigation/speedOverGround/")
-		Expect(body).To(MatchJSON(`{"value":2.5,"timestamp":"2026-12-02T10:00:00Z","$source":"GPS","source":{"label":"GPS","type":"NMEA0183"}}`))
+		_, body = get("/signalk/v1/api/vessels/self/propulsion/port/revolutions/")
+		Expect(body).To(MatchJSON(`{"value":20,"timestamp":"2026-12-02T10:00:00Z","$source":"Engine","source":{"label":"Engine","type":"NMEA0183"},"meta":{"units":"Hz","description":"Engine revolutions (x60 for RPM)"}}`))
 		_, body = get("/signalk/v1/api/vessels/urn:mrn:imo:mmsi:244000002/navigation/speedOverGround/value")
 		Expect(body).To(Equal("3"))
 		_, body = get("/signalk/v1/api/self")
@@ -135,6 +136,21 @@ var _ = Describe("SignalK REST API", func() {
 		Expect(response.StatusCode).To(Equal(http.StatusNotFound))
 		response, _ = get("/signalk/v1/api/vessels/urn:mrn:imo:mmsi:999999999")
 		Expect(response.StatusCode).To(Equal(http.StatusNotFound))
+	})
+
+	It("serves the meta of any key the specification defines, value or no value", func() {
+		_, body := get("/signalk/v1/api/vessels/self/navigation/speedOverGround/meta")
+		Expect(body).To(MatchJSON(`{"units":"m/s","description":"Vessel speed over ground. If converting from AIS 'HIGH' value, set to 102.2 (Ais max value) and add warning in notifications"}`))
+		_, body = get("/signalk/v1/api/vessels/self/navigation/speedOverGround/meta/units")
+		Expect(body).To(Equal(`"m/s"`))
+		// never seen a value for it
+		response, body := get("/signalk/v1/api/vessels/self/environment/depth/belowKeel/meta")
+		Expect(response.StatusCode).To(Equal(http.StatusOK))
+		Expect(body).To(MatchJSON(`{"units":"m","description":"Depth below keel"}`))
+		response, _ = get("/signalk/v1/api/vessels/urn:mrn:imo:mmsi:244000002/environment/depth/belowKeel/meta")
+		Expect(response.StatusCode).To(Equal(http.StatusOK), "for any vessel")
+		response, _ = get("/signalk/v1/api/vessels/self/environment/depth/belowSomething/meta")
+		Expect(response.StatusCode).To(Equal(http.StatusNotFound), "not a key of the specification")
 	})
 
 	It("answers anything but GET with 405", func() {

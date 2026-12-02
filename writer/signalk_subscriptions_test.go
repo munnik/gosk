@@ -46,6 +46,9 @@ func (r *recorder) values() []string {
 	for _, p := range r.payloads {
 		var d delta
 		Expect(json.Unmarshal(p, &d)).To(Succeed())
+		if len(d.Updates) > 0 && d.Updates[0].Values == nil {
+			continue // a meta delta
+		}
 		for _, u := range d.Updates {
 			for _, v := range u.Values {
 				b, _ := json.Marshal(v.Value)
@@ -354,9 +357,22 @@ var _ = Describe("SignalK stream subscriptions", func() {
 			}
 		}
 
-		It("sends the current values of the default stream on connect", func() {
+		It("sends the current values of the default stream on connect, their meta first", func() {
 			start("self", cached)
 			Eventually(rec.values).Should(ConsistOf(self+" navigation.speedOverGround=1.5", self+" propulsion.port.revolutions=20"))
+			Expect(rec.count()).To(Equal(2), "the meta delta and the values delta")
+			var meta map[string]interface{}
+			rec.mu.Lock()
+			first := rec.payloads[0]
+			rec.mu.Unlock()
+			Expect(json.Unmarshal(first, &meta)).To(Succeed())
+			Expect(meta["context"]).To(Equal(self))
+			update := meta["updates"].([]interface{})[0].(map[string]interface{})
+			Expect(update["timestamp"]).NotTo(BeEmpty())
+			Expect(update["meta"]).To(ConsistOf(
+				map[string]interface{}{"path": "navigation.speedOverGround", "value": map[string]interface{}{"units": "m/s", "description": "Vessel speed over ground. If converting from AIS 'HIGH' value, set to 102.2 (Ais max value) and add warning in notifications"}},
+				map[string]interface{}{"path": "propulsion.port.revolutions", "value": map[string]interface{}{"units": "Hz", "description": "Engine revolutions (x60 for RPM)"}},
+			))
 		})
 
 		It("sends the current values a subscription covers when it is made", func() {

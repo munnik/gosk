@@ -47,7 +47,7 @@ func (c *wsClient) paths() []string {
 	for _, m := range c.received() {
 		updates, _ := m["updates"].([]interface{})
 		for _, u := range updates {
-			values, _ := u.(map[string]interface{})["values"].([]interface{})
+			values, _ := u.(map[string]interface{})["values"].([]interface{}) // nil for a meta delta
 			for _, v := range values {
 				result = append(result, v.(map[string]interface{})["path"].(string))
 			}
@@ -94,21 +94,22 @@ var _ = Describe("SignalK stream over a socket", func() {
 		return c, socket
 	}
 
-	It("greets with the hello, then the cached values, then live values about self", func() {
+	It("greets with the hello, then the cached values with their meta, then live values about self", func() {
 		c, _ := connect("")
-		Eventually(c.received).Should(HaveLen(2))
+		Eventually(c.received).Should(HaveLen(3))
 		hello := c.received()[0]
 		Expect(hello["name"]).To(Equal("gosk"))
 		Expect(hello["version"]).To(Equal(SignalKVersion))
 		Expect(hello["self"]).To(Equal(self))
 		Expect(hello["roles"]).To(Equal([]interface{}{"master", "main"}))
 		Expect(hello["timestamp"]).NotTo(BeEmpty())
+		Expect(c.received()[1]["updates"].([]interface{})[0].(map[string]interface{})).To(HaveKey("meta"), "the meta of the cached leaves")
 		Expect(c.paths()).To(Equal([]string{"navigation.speedOverGround"}), "the cache")
 
 		h.Broadcast(mapped("vessels.urn:mrn:imo:mmsi:244000002", "navigation.speedOverGround", 3.0))
 		h.Broadcast(mapped(self, "navigation.courseOverGroundTrue", 1.0))
 		Eventually(c.paths).Should(Equal([]string{"navigation.speedOverGround", "navigation.courseOverGroundTrue"}))
-		delta := c.received()[2]
+		delta := c.received()[3]
 		Expect(delta["context"]).To(Equal(self))
 		update := delta["updates"].([]interface{})[0].(map[string]interface{})
 		Expect(update["$source"]).To(Equal("GPS"))

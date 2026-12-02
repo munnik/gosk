@@ -60,12 +60,14 @@ func (w *SignalKWriter) serveEndpoints(rw http.ResponseWriter, r *http.Request) 
 // serveFullDataModel answers GET /signalk/v1/api/ with the full model
 // built from the cache, and GET /signalk/v1/api/<path> with the part of
 // it at that path, "vessels/self" standing for the configured vessel.
+// GET .../<path>/meta answers for every path the specification defines,
+// whether a value was ever seen or not, as the specification requires.
 //
 // A leaf has the specification's value, timestamp and $source (the key
 // of its source in the top-level sources object: the connector label),
-// plus the source itself inline as deltas carry it. The cache keeps one
-// value per context and path, so a leaf never has the multiple-source
-// values object.
+// its meta when the specification defines the path, plus the source
+// itself inline as deltas carry it. The cache keeps one value per context
+// and path, so a leaf never has the multiple-source values object.
 func (w *SignalKWriter) serveFullDataModel(rw http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		rw.Header().Set("Allow", http.MethodGet)
@@ -91,11 +93,23 @@ func (w *SignalKWriter) serveFullDataModel(rw http.ResponseWriter, r *http.Reque
 			// the ~ and / escapes of RFC 6901, in case an id has them
 			segments[i] = strings.NewReplacer("~", "~0", "/", "~1").Replace(segment)
 		}
-		jsonObj, err = jsonObj.JSONPointer("/" + strings.Join(segments, "/"))
+		found, err := jsonObj.JSONPointer("/" + strings.Join(segments, "/"))
+		if err != nil {
+			// the meta of a key the specification defines is served even
+			// when no value has ever been seen for it
+			if n := len(segments); n > 3 && segments[0] == "vessels" && segments[n-1] == "meta" {
+				if meta, ok := metaFor(strings.Join(segments[2:n-1], ".")); ok {
+					found = gabs.New()
+					found.Set(meta)
+					err = nil
+				}
+			}
+		}
 		if err != nil {
 			http.NotFound(rw, r)
 			return
 		}
+		jsonObj = found
 	}
 	rw.Header().Set("Content-Type", "application/json")
 	fmt.Fprint(rw, jsonObj.String())
@@ -143,6 +157,9 @@ func (w *SignalKWriter) fullDataModel(mapped []*message.Mapped) *gabs.Container 
 			jsonObj.Set(sourceRef(sm.Source), append(leaf, "$source")...)
 			jsonObj.Set(sm.Source.Label, append(leaf, "source", "label")...)
 			jsonObj.Set(sm.Source.Type, append(leaf, "source", "type")...)
+			if meta, ok := metaFor(sm.Path); ok {
+				jsonObj.Set(meta, append(leaf, "meta")...)
+			}
 
 			if ref := sourceRef(sm.Source); ref != "" {
 				jsonObj.Set(sm.Source.Label, "sources", ref, "label")

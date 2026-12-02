@@ -65,6 +65,9 @@ func (w *SignalKWriter) WriteMapped(subscriber *nanomsg.Subscriber[message.Mappe
 	})
 	http.HandleFunc(SignalKEndpointsPath, w.serveEndpoints)
 	http.HandleFunc(SignalKHTTPPath+"*", w.serveFullDataModel)
+	history := newHistoryHandler(w.config.SelfContext, w.database)
+	http.Handle(SignalKHistoryV1Path, history)
+	http.Handle(SignalKHistoryV2Path, history)
 
 	// listen to port
 	err := http.ListenAndServe(w.config.URL.Host, nil)

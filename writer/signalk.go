@@ -2,6 +2,7 @@ package writer
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/lxzan/gws"
@@ -17,6 +18,15 @@ const (
 	SignalKEndpointsPath = "/signalk"
 	SignalKHTTPPath      = "/signalk/v1/api/"
 	SignalKWSPath        = "/signalk/v1/stream"
+
+	// SignalKVersion is the version of the Signal K specification this
+	// server implements: what the discovery document, the full model and
+	// the hello call version (the specification wants the three equal;
+	// gosk's own version is the discovery document's server.version).
+	SignalKVersion = "1.7.0"
+	// SignalKServerId names this server in the discovery document and the
+	// hello (the specification wants those equal too).
+	SignalKServerId = "gosk"
 )
 
 type SignalKWriter struct {
@@ -60,7 +70,11 @@ func (w *SignalKWriter) WriteMapped(subscriber *nanomsg.Subscriber[message.Mappe
 
 	http.HandleFunc(SignalKWSPath, w.serveStream(upgrader))
 	http.HandleFunc(SignalKEndpointsPath, w.serveEndpoints)
-	http.HandleFunc(SignalKHTTPPath+"*", w.serveFullDataModel)
+	// The trailing slash makes it a subtree pattern: every path under the
+	// API root, which is what the REST API is; the slash-less root is the
+	// same document.
+	http.HandleFunc(SignalKHTTPPath, w.serveFullDataModel)
+	http.HandleFunc(strings.TrimSuffix(SignalKHTTPPath, "/"), w.serveFullDataModel)
 	history := newHistoryHandler(w.config.SelfContext, w.database)
 	http.Handle(SignalKHistoryV1Path, history)
 	http.Handle(SignalKHistoryV2Path, history)

@@ -712,7 +712,7 @@ func deltas(values []message.SingleValueMapped) [][]byte {
 		d.Updates = append(d.Updates, deltaUpdate{
 			SourceRef: sourceRef(v.Source),
 			Source:    deltaSource{Label: v.Source.Label, Type: v.Source.Type},
-			Timestamp: v.Timestamp,
+			Timestamp: v.Timestamp.UTC(),
 			Values:    []deltaValue{{Path: v.Path, Value: v.Value}},
 		})
 	}

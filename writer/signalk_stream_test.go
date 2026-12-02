@@ -99,7 +99,7 @@ var _ = Describe("SignalK stream over a socket", func() {
 		Eventually(c.received).Should(HaveLen(2))
 		hello := c.received()[0]
 		Expect(hello["name"]).To(Equal("gosk"))
-		Expect(hello["version"]).To(Equal("test"))
+		Expect(hello["version"]).To(Equal(SignalKVersion))
 		Expect(hello["self"]).To(Equal(self))
 		Expect(hello["roles"]).To(Equal([]interface{}{"master", "main"}))
 		Expect(hello["timestamp"]).NotTo(BeEmpty())

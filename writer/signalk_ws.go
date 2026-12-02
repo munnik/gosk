@@ -86,7 +86,7 @@ func (h *Handler) OnOpen(socket *gws.Conn) {
 	// The hello, which the specification has the server send first.
 	socket.WriteMessage(
 		gws.OpcodeText,
-		[]byte(fmt.Sprintf(`{"name":"gosk","version":"%s","timestamp":"%s","self":"%s","roles": ["master", "main"]}`, h.w.config.Version, time.Now().UTC().Format(time.RFC3339), h.w.config.SelfContext)),
+		[]byte(fmt.Sprintf(`{"name":"%s","version":"%s","timestamp":"%s","self":"%s","roles":["master","main"]}`, SignalKServerId, SignalKVersion, time.Now().UTC().Format(time.RFC3339), h.w.config.SelfContext)),
 	)
 
 	mode, _ := socket.Session().Load(sessionSubscribe)

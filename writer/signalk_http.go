@@ -7,9 +7,15 @@ import (
 	"strings"
 
 	"github.com/Jeffail/gabs"
+	"github.com/munnik/gosk/logger"
 	"github.com/munnik/gosk/message"
+	"go.uber.org/zap"
 )
 
+// The discovery document, GET /signalk
+// (https://signalk.org/specification/1.7.0/doc/rest_api.html): the
+// endpoints per API version, and the server behind them. The version of
+// an endpoint is the Signal K version it speaks, the server's is gosk's.
 type endpoint struct {
 	Version     string `json:"version"`
 	SignalKHTTP string `json:"signalk-http"`
@@ -25,68 +31,124 @@ type endpoints struct {
 }
 
 func (w *SignalKWriter) serveEndpoints(rw http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != SignalKEndpointsPath && r.URL.Path != SignalKEndpointsPath+"/" {
+		http.NotFound(rw, r)
+		return
+	}
+	if r.Method != http.MethodGet {
+		rw.Header().Set("Allow", http.MethodGet)
+		http.Error(rw, "only GET is supported", http.StatusMethodNotAllowed)
+		return
+	}
+	httpScheme, wsScheme := "http", "ws"
+	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+		httpScheme, wsScheme = "https", "wss"
+	}
 	e := endpoints{
-		// TODO: detect https/wss
-		Endpoints: map[string]endpoint{"v1": {Version: w.config.Version, SignalKHTTP: "http://" + r.Host + SignalKHTTPPath, SignalKWS: "ws://" + r.Host + SignalKWSPath}},
-		Server:    server{Id: "gosk", Version: w.config.Version},
+		Endpoints: map[string]endpoint{"v1": {
+			Version:     SignalKVersion,
+			SignalKHTTP: httpScheme + "://" + r.Host + SignalKHTTPPath,
+			SignalKWS:   wsScheme + "://" + r.Host + SignalKWSPath,
+		}},
+		Server: server{Id: SignalKServerId, Version: w.config.Version},
 	}
 	result, _ := json.Marshal(e)
 	rw.Header().Set("Content-Type", "application/json")
 	rw.Write(result)
 }
 
+// serveFullDataModel answers GET /signalk/v1/api/ with the full model
+// built from the cache, and GET /signalk/v1/api/<path> with the part of
+// it at that path, "vessels/self" standing for the configured vessel.
+//
+// A leaf has the specification's value, timestamp and $source (the key
+// of its source in the top-level sources object: the connector label),
+// plus the source itself inline as deltas carry it. The cache keeps one
+// value per context and path, so a leaf never has the multiple-source
+// values object.
 func (w *SignalKWriter) serveFullDataModel(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		rw.Header().Set("Allow", http.MethodGet)
+		http.Error(rw, "only GET is supported", http.StatusMethodNotAllowed)
+		return
+	}
 	mapped, err := w.cache.ReadMapped("")
 	if err != nil {
-		http.NotFound(rw, r)
+		logger.GetLogger().Warn("Could not read the cache for the full model", zap.Error(err))
+		http.Error(rw, "could not read the current values", http.StatusInternalServerError)
 		return
 	}
 
-	jsonObj := gabs.New()
-	jsonObj.Set(w.config.Version, "version")
-	jsonObj.Set(w.config.SelfContext, "self")
+	jsonObj := w.fullDataModel(mapped)
 
-	var jsonPath []string
+	searchPath := strings.Trim(strings.TrimPrefix(r.URL.Path, strings.TrimSuffix(SignalKHTTPPath, "/")), "/")
+	if searchPath != "" {
+		segments := strings.Split(searchPath, "/")
+		if len(segments) >= 2 && segments[0] == "vessels" && segments[1] == "self" {
+			segments[1] = w.selfId()
+		}
+		for i, segment := range segments {
+			// the ~ and / escapes of RFC 6901, in case an id has them
+			segments[i] = strings.NewReplacer("~", "~0", "/", "~1").Replace(segment)
+		}
+		jsonObj, err = jsonObj.JSONPointer("/" + strings.Join(segments, "/"))
+		if err != nil {
+			http.NotFound(rw, r)
+			return
+		}
+	}
+	rw.Header().Set("Content-Type", "application/json")
+	fmt.Fprint(rw, jsonObj.String())
+}
+
+// selfId is the key of the vessel in the vessels object: the configured
+// context without its "vessels." prefix.
+func (w *SignalKWriter) selfId() string {
+	return strings.TrimPrefix(w.config.SelfContext, "vessels.")
+}
+
+// fullDataModel lays the cached values out as the full model.
+func (w *SignalKWriter) fullDataModel(mapped []*message.Mapped) *gabs.Container {
+	jsonObj := gabs.New()
+	jsonObj.Set(SignalKVersion, "version")
+	jsonObj.Set(w.config.SelfContext, "self")
+	jsonObj.Object("vessels")
+	jsonObj.Object("sources")
+
 	for _, m := range mapped {
 		for _, sm := range m.ToSingleValueMapped() {
-			jsonPath = strings.SplitN(sm.Context, ".", 2)
+			contextPath := strings.Split(sm.Context, ".")
+			if len(contextPath) < 2 {
+				continue
+			}
+			contextPath = []string{contextPath[0], strings.Join(contextPath[1:], ".")}
 
 			if sm.Path == "" {
-				// if path is empty don't include source and timestamp
+				// static data sits at the vessel's root, without source and
+				// timestamp
 				if vesselInfo, ok := sm.Value.(message.VesselInfo); ok {
 					if vesselInfo.MMSI != nil {
-						jsonObj.Set(vesselInfo.MMSI, append(jsonPath, "mmsi")...)
+						jsonObj.Set(vesselInfo.MMSI, append(contextPath, "mmsi")...)
 					}
 					if vesselInfo.Name != nil {
-						jsonObj.Set(vesselInfo.Name, append(jsonPath, "name")...)
+						jsonObj.Set(vesselInfo.Name, append(contextPath, "name")...)
 					}
 				}
 				continue
 			}
 
-			jsonPath = append(jsonPath, strings.Split(sm.Path, ".")...)
+			leaf := append(contextPath, strings.Split(sm.Path, ".")...)
+			jsonObj.Set(sm.Value, append(leaf, "value")...)
+			jsonObj.Set(sm.Timestamp.UTC(), append(leaf, "timestamp")...)
+			jsonObj.Set(sourceRef(sm.Source), append(leaf, "$source")...)
+			jsonObj.Set(sm.Source.Label, append(leaf, "source", "label")...)
+			jsonObj.Set(sm.Source.Type, append(leaf, "source", "type")...)
 
-			jsonObj.Set(sm.Value, append(jsonPath, "value")...)
-			jsonObj.Set(sm.Timestamp, append(jsonPath, "timestamp")...)
-			jsonObj.Set(sm.Source.Label, append(jsonPath, "source", "label")...)
-			jsonObj.Set(sm.Source.Type, append(jsonPath, "source", "type")...)
-			jsonObj.Set(sm.Source.Uuid, append(jsonPath, "source", "uuid")...)
+			if ref := sourceRef(sm.Source); ref != "" {
+				jsonObj.Set(sm.Source.Label, "sources", ref, "label")
+				jsonObj.Set(sm.Source.Type, "sources", ref, "type")
+			}
 		}
 	}
-
-	searchPath := strings.Replace(r.URL.String(), SignalKHTTPPath, "", 1)
-	if searchPath == "" {
-		rw.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(rw, jsonObj.String())
-		return
-	}
-
-	searchPath = "/" + searchPath
-	jsonObj, err = jsonObj.JSONPointer(searchPath)
-	if err != nil {
-		http.NotFound(rw, r)
-		return
-	}
-	rw.Header().Set("Content-Type", "application/json")
-	fmt.Fprint(rw, jsonObj.String())
+	return jsonObj
 }

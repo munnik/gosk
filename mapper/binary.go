@@ -47,7 +47,7 @@ func (m *BinaryMapper) Map(subscriber *nanomsg.Subscriber[message.Raw], publishe
 
 func (m *BinaryMapper) DoMap(r *message.Raw) (*message.Mapped, error) {
 	result := message.NewMapped().WithContext(m.config.Context).WithOrigin(m.config.Context)
-	s := message.NewSource().WithLabel(r.Connector).WithType(m.protocol).WithUuid(r.Uuid)
+	s := message.NewSource().WithLabel(r.Connector).WithType(m.protocol)
 	u := message.NewUpdate().WithSource(*s).WithTimestamp(r.Timestamp)
 	m.env["value"] = r.Value
 	// By index rather than by value: &mc would point at the loop's copy,
@@ -60,7 +60,12 @@ func (m *BinaryMapper) DoMap(r *message.Raw) (*message.Mapped, error) {
 	for i := range m.mappingsConfig {
 		mc := &m.mappingsConfig[i]
 		output, err := runExpr(m.env, mc)
-		if err == nil {
+		// A nil result is an expression declining to produce a value - the
+		// `x == 0 ? nil : ...` idiom for a sentinel the device sends when
+		// it has no measurement - and publishes nothing, as the modbus
+		// mapper already treats it; a null on the path would be taken for
+		// a reading by everything downstream.
+		if err == nil && output != nil {
 			u.AddValue(message.NewValue().WithPath(mc.Path).WithValue(output))
 		}
 	}

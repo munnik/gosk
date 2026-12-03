@@ -6,7 +6,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/google/uuid"
 	. "github.com/munnik/gosk/database"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -27,8 +26,8 @@ var _ = Describe("History", Ordered, func() {
 		encoded, err := json.Marshal(value)
 		ExpectWithOffset(1, err).ShouldNot(HaveOccurred())
 		_, err = db.GetConnection().Exec(context.Background(),
-			`INSERT INTO "`+table+`" ("time", "connector", "type", "context", "path", "value", "uuid", "origin", "transfer_uuid") VALUES ($1, 'test', 'test', $2, $3, $4, $5, $6, $7)`,
-			at, vesselContext, path, encoded, uuid.New(), origin, uuid.New())
+			`INSERT INTO "`+table+`" ("time", "connector", "type", "context", "path", "value", "origin") VALUES ($1, 'test', 'test', $2, $3, $4, $5)`,
+			at, vesselContext, path, encoded, origin)
 		ExpectWithOffset(1, err).ShouldNot(HaveOccurred())
 	}
 

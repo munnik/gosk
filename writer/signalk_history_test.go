@@ -161,6 +161,9 @@ var _ = Describe("SignalK history API", func() {
 			expectBadRequest(values+"from=2026-12-02T10:00:00Z&to=noon", "to parameter must be a valid ISO 8601 timestamp")
 			expectBadRequest(values+"from=2026-12-02T10:00:00Z&duration=P1M", "duration parameter must be an ISO 8601 duration")
 			expectBadRequest(values+"from=2026-12-02T10:00:00Z&duration=-5", "duration parameter must be an ISO 8601 duration")
+			// more seconds than a time.Duration holds, in both notations
+			expectBadRequest(values+"from=2026-12-02T10:00:00Z&duration=99999999999999", "duration parameter must be an ISO 8601 duration")
+			expectBadRequest(values+"from=2026-12-02T10:00:00Z&duration=P99999999999W", "duration parameter must be an ISO 8601 duration")
 		})
 	})
 

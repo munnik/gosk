@@ -30,7 +30,10 @@ var signalKMetaJSON []byte
 var (
 	signalKMetaOnce  sync.Once
 	signalKMetaTable []metaEntry
-	signalKMetaCache sync.Map // path -> map[string]interface{} or nil
+	signalKMetaMutex sync.Mutex
+	// signalKMetaCache remembers the lookups, misses as nil; bounded by
+	// maxMetaCache since the REST API looks up whatever path it is asked.
+	signalKMetaCache = make(map[string]map[string]interface{})
 
 	// metaPlaceholders are the schema's placeholder segments and what a
 	// real segment must look like to stand in for one: an instance id
@@ -82,9 +85,11 @@ func loadSignalKMeta() {
 // as gosk's own notifications.connectors.*.
 func metaFor(path string) (map[string]interface{}, bool) {
 	signalKMetaOnce.Do(loadSignalKMeta)
-	if cached, ok := signalKMetaCache.Load(path); ok {
-		meta, found := cached.(map[string]interface{})
-		return meta, found
+	signalKMetaMutex.Lock()
+	cached, ok := signalKMetaCache[path]
+	signalKMetaMutex.Unlock()
+	if ok {
+		return cached, cached != nil
 	}
 	segments := strings.Split(path, ".")
 	var result map[string]interface{}
@@ -94,13 +99,17 @@ func metaFor(path string) (map[string]interface{}, bool) {
 			break
 		}
 	}
-	if result == nil {
-		signalKMetaCache.Store(path, nil)
-		return nil, false
+	signalKMetaMutex.Lock()
+	if len(signalKMetaCache) >= maxMetaCache {
+		signalKMetaCache = make(map[string]map[string]interface{})
 	}
-	signalKMetaCache.Store(path, result)
-	return result, true
+	signalKMetaCache[path] = result
+	signalKMetaMutex.Unlock()
+	return result, result != nil
 }
+
+// maxMetaCache is how many paths metaFor remembers before starting over.
+const maxMetaCache = 4096
 
 func metaMatches(pattern, segments []string) bool {
 	if len(pattern) != len(segments) {

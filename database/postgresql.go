@@ -70,7 +70,7 @@ type rawRow struct {
 
 type PostgresqlDatabase struct {
 	url             string
-	connection      *pgxpool.Pool
+	pool            *pgxpool.Pool
 	connectionMutex sync.Mutex
 	queue           []queuedQuery
 	batchSize       int
@@ -134,15 +134,33 @@ func NewPostgresqlDatabase(c *config.PostgresqlConfig) *PostgresqlDatabase {
 }
 
 func (db *PostgresqlDatabase) GetConnection() *pgxpool.Pool {
+	return db.connection(context.Background())
+}
+
+// connection is GetConnection for a caller with a deadline: the pings that
+// check the pool stop when ctx does, so a request does not wait on a
+// stalled database longer than its own timeout. The pool itself is still
+// made with a background context, since every caller shares it.
+func (db *PostgresqlDatabase) connection(ctx context.Context) *pgxpool.Pool {
 	// check if a connection exist and is pingable, return the connection on success
-	if db.connection != nil {
-		if err := db.connection.Ping(context.Background()); err == nil {
-			return db.connection
+	if db.pool != nil {
+		if err := db.pool.Ping(ctx); err == nil {
+			return db.pool
+		}
+		if ctx.Err() != nil {
+			// the caller's deadline, not the pool's health: give up
+			// rather than rebuild a pool that may be fine
+			return nil
 		}
 	}
 
 	db.connectionMutex.Lock()
 	defer db.connectionMutex.Unlock()
+
+	if ctx.Err() != nil {
+		// the caller is gone; leave the shared work to one that is not
+		return nil
+	}
 
 	if err := db.UpgradeDatabase(); err != nil {
 		logger.GetLogger().Fatal(
@@ -153,9 +171,14 @@ func (db *PostgresqlDatabase) GetConnection() *pgxpool.Pool {
 	}
 
 	// check again but now with lock to make sure the connection is not reestablished before acquiring the lock
-	if db.connection != nil {
-		if err := db.connection.Ping(context.Background()); err == nil {
-			return db.connection
+	if db.pool != nil {
+		if err := db.pool.Ping(ctx); err == nil {
+			return db.pool
+		}
+		if ctx.Err() != nil {
+			// the caller's deadline, not the pool's health: give up
+			// rather than rebuild a pool that may be fine
+			return nil
 		}
 	}
 
@@ -179,7 +202,7 @@ func (db *PostgresqlDatabase) GetConnection() *pgxpool.Pool {
 		)
 		return nil
 	}
-	db.connection = conn
+	db.pool = conn
 	return conn
 }
 
@@ -1088,9 +1111,9 @@ func (db *PostgresqlDatabase) flushRawBatch() {
 func (db *PostgresqlDatabase) invalidateConnection() {
 	db.connectionMutex.Lock()
 	defer db.connectionMutex.Unlock()
-	if db.connection != nil {
-		db.connection.Close()
-		db.connection = nil
+	if db.pool != nil {
+		db.pool.Close()
+		db.pool = nil
 	}
 }
 

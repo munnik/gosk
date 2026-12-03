@@ -2,6 +2,8 @@ package writer
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -30,6 +32,18 @@ func (r *recorder) send(payload []byte, done func(error)) {
 		return
 	}
 	go done(nil)
+}
+
+// release lets the held write callbacks complete, with err, and stops
+// holding.
+func (r *recorder) release(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hold = false
+	for _, done := range r.held {
+		go done(err)
+	}
+	r.held = nil
 }
 
 func (r *recorder) close(reason string) {
@@ -401,16 +415,54 @@ var _ = Describe("SignalK stream subscriptions", func() {
 			Expect(json.Unmarshal(first, &meta)).To(Succeed())
 			Expect(meta["updates"].([]interface{})[0].(map[string]interface{})["meta"]).To(HaveLen(1))
 		})
+
+		It("forgets which meta it sent past maxMetaSent leaves, and sends it again", func() {
+			start("all", nil)
+			target := func(i int) string { return fmt.Sprintf("vessels.urn:mrn:imo:mmsi:2440%05d", i) }
+			for i := 0; i < maxMetaSent; i++ {
+				c.offer(mapped(target(i), "navigation.speedOverGround", 1.0))
+				if i%256 == 255 {
+					// the inbox is shorter than this; let the scheduler catch up
+					Eventually(rec.values).Should(HaveLen(i + 1))
+				}
+			}
+			Eventually(rec.values).Should(HaveLen(maxMetaSent))
+			Expect(rec.count()).To(Equal(2*maxMetaSent), "a meta delta per leaf")
+			c.offer(mapped(target(0), "navigation.speedOverGround", 2.0))
+			Eventually(rec.values).Should(HaveLen(maxMetaSent + 1))
+			Expect(rec.count()).To(Equal(2*maxMetaSent+1), "a known leaf, no meta")
+			c.offer(mapped(target(maxMetaSent), "navigation.speedOverGround", 1.0))
+			Eventually(rec.values).Should(HaveLen(maxMetaSent + 2))
+			Expect(rec.count()).To(Equal(2*maxMetaSent+3), "a new leaf past the cap: meta, and the memory starts over")
+			c.offer(mapped(target(0), "navigation.speedOverGround", 3.0))
+			Eventually(rec.values).Should(HaveLen(maxMetaSent + 3))
+			Expect(rec.count()).To(Equal(2*maxMetaSent+5), "the forgotten leaf gets its meta again")
+		})
 	})
 
-	It("closes a client that does not read", func() {
+	It("waits for a client that does not read, and goes on when it does", func() {
 		rec = &recorder{hold: true}
 		c = newClient("test", self, rec, nil)
 		go c.run(initialSubscriptions("self", self))
-		for i := 0; i <= maxPendingWrites; i++ {
+		extra := 10
+		for i := 0; i < maxPendingWrites+extra; i++ {
 			c.offer(mapped(self, "navigation.speedOverGround", float64(i)))
 		}
-		Eventually(func() string { rec.mu.Lock(); defer rec.mu.Unlock(); return rec.closed }).Should(Equal("client does not keep up"))
+		Eventually(rec.count).Should(Equal(maxPendingWrites), "the meta frame and the first values; then the scheduler waits")
+		Consistently(rec.count, 100*time.Millisecond).Should(Equal(maxPendingWrites))
+		Expect(rec.closed).To(BeEmpty(), "not closed: the socket's deadline decides that")
+		rec.release(nil)
+		Eventually(rec.count).Should(Equal(maxPendingWrites+extra+1), "every value and the one meta frame")
+		Expect(c.done).NotTo(BeClosed())
+	})
+
+	It("stops when a write fails", func() {
+		rec = &recorder{hold: true}
+		c = newClient("test", self, rec, nil)
+		go c.run(initialSubscriptions("self", self))
+		c.offer(mapped(self, "navigation.speedOverGround", 1.0))
+		Eventually(rec.count).Should(Equal(2))
+		rec.release(errors.New("broken pipe"))
 		Eventually(c.done).Should(BeClosed())
 	})
 })

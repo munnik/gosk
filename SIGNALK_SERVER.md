@@ -91,8 +91,11 @@ or over a day.
 
 Requests in the stream get the envelope: `put` 405, `login`, `validate`,
 `logout`, `accessRequest` 501, `query` 404; `requestId` is echoed. A
-delta a client sends is ignored. A client that stops reading is closed
-once 256 frames wait for it.
+delta a client sends is ignored. A client that stops reading gets no
+further frames queued once 256 wait for it: its scheduler waits, its
+inbox of 1024 messages fills and later messages for that connection are
+dropped, until the client reads again or the socket's deadline (ping
+interval plus wait) closes it.
 
 ## The History API
 
@@ -108,6 +111,8 @@ GET .../history/contexts?from=&to=&duration=
 
 - `context`: absent, `self` or `vessels.self` is the configured vessel;
   anything else is used as given (another vessel on a central server).
+  For `/paths` an absent context means every context, as the reference
+  provider's does.
 - `from`, `to` RFC 3339, both inclusive; `duration` in seconds or ISO
   8601 (`PT1H`, `P1D`, `P1W`; years and months refused). Combinations as
   signalk-server: from+to, from+duration, to+duration, from alone (to is
@@ -177,5 +182,8 @@ Left out, where the specification would have it:
 - The `format: full` subscription (refused, see above).
 - Metadata for keys outside `vessels` (aircraft, aton, sar): the table
   holds the vessel keys only.
-- Meta is never resent, since the specification's meta never changes;
-  there is no per-vessel meta (zones, display names) to change it.
+- Meta is not resent while a connection remembers it was sent, since the
+  specification's meta never changes and there is no per-vessel meta
+  (zones, display names) to change it. The memory holds 4096 leaves;
+  past that it starts over and a leaf's meta precedes its next value
+  again.

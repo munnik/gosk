@@ -202,7 +202,9 @@ func (h *Handler) ping() {
 
 	for range ticker.C {
 		h.sessions.Range(func(key string, conn *gws.Conn) bool {
-			conn.WritePing([]byte("Ping"))
+			// asynchronously, so one connection whose write is stuck
+			// does not hold back the pings of the others
+			conn.WriteAsync(gws.OpcodePing, []byte("Ping"), nil)
 			return true
 		})
 	}

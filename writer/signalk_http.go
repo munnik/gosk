@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/Jeffail/gabs"
@@ -118,21 +119,31 @@ func (w *SignalKWriter) serveFullDataModel(rw http.ResponseWriter, r *http.Reque
 	fmt.Fprint(rw, jsonObj.String())
 }
 
-// jsonPointer is the part of obj at segments, each one a key (or an index
-// into an enum array). gabs escapes nothing and panics on a negative
-// index, so the segments are escaped here (the ~ and / of RFC 6901) and a
-// panic is a not-found.
-func jsonPointer(obj *gabs.Container, segments []string) (found *gabs.Container, err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			found, err = nil, fmt.Errorf("no such path: %v", recovered)
+// jsonPointer is the part of obj at segments, each one a key of an object
+// or the index of an element of an array (an enum in meta). The walk is
+// done here rather than by gabs: gabs's pointer needs the segments
+// escaped and panics on a negative index.
+func jsonPointer(obj *gabs.Container, segments []string) (*gabs.Container, error) {
+	data := obj.Data()
+	for _, segment := range segments {
+		switch typed := data.(type) {
+		case map[string]interface{}:
+			child, ok := typed[segment]
+			if !ok {
+				return nil, fmt.Errorf("no such key: %s", segment)
+			}
+			data = child
+		case []interface{}:
+			index, err := strconv.Atoi(segment)
+			if err != nil || index < 0 || index >= len(typed) {
+				return nil, fmt.Errorf("no such index: %s", segment)
+			}
+			data = typed[index]
+		default:
+			return nil, fmt.Errorf("not an object or array at: %s", segment)
 		}
-	}()
-	escaped := make([]string, len(segments))
-	for i, segment := range segments {
-		escaped[i] = strings.NewReplacer("~", "~0", "/", "~1").Replace(segment)
 	}
-	return obj.JSONPointer("/" + strings.Join(escaped, "/"))
+	return gabs.Consume(data)
 }
 
 // selfId is the key of the vessel in the vessels object: the configured

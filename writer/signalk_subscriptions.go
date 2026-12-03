@@ -42,11 +42,22 @@ const (
 	// holding up the others.
 	subscriptionQueueLength = 1024
 	// maxPendingWrites is how many frames may wait in a connection's
-	// write queue before the client is judged too slow to keep and
-	// closed: the queue is unbounded, and a kiosk that lost its network
-	// would otherwise collect every delta until the process ran out of
-	// memory.
+	// write queue before the scheduler waits for the client to take some:
+	// the queue is unbounded, and a kiosk that lost its network would
+	// otherwise collect every delta until the process ran out of memory.
+	// While the scheduler waits its inbox fills and messages for that
+	// connection are dropped; a client that is gone rather than slow
+	// fails its write at the socket's deadline, which stops it. A burst
+	// larger than this (cached values of many contexts on connect) is
+	// therefore slowed down, not mistaken for a dead client.
 	maxPendingWrites = 256
+	// maxMetaSent bounds the leaves a connection remembers the meta of;
+	// past it the memory is dropped and meta goes out again before a
+	// leaf's next value, which a client must accept anyway. A vessel's
+	// own leaves are a few hundred; subscribe=all on a busy waterway
+	// would otherwise collect every passing target for the life of the
+	// connection.
+	maxMetaSent = 4096
 )
 
 // subscription is one entry of a subscribe message, with the defaults
@@ -237,6 +248,7 @@ type client struct {
 	// leaf and not again: a server that sends meta must send it for every
 	// leaf a client subscribes to, before or with its values, and only
 	// again when it changes, which the specification's meta never does.
+	// Bounded by maxMetaSent.
 	metaSent map[string]bool
 	done     chan struct{}
 	stopOnce sync.Once
@@ -335,13 +347,22 @@ func (c *client) run(initial []subscription) {
 				nextSweep = now.Add(sweepInterval)
 			}
 		case err := <-c.written:
-			c.pendingWrites--
-			if err != nil {
-				c.stop()
+			if !c.completed(err) {
 				return
 			}
 		}
 	}
+}
+
+// completed books one finished write; false when it failed and the
+// client is stopped.
+func (c *client) completed(err error) bool {
+	c.pendingWrites--
+	if err != nil {
+		c.stop()
+		return false
+	}
+	return true
 }
 
 // arm sets the timer for the earliest due path, or the next sweep.
@@ -663,6 +684,9 @@ func (c *client) send(values []message.SingleValueMapped) {
 		if c.metaSent[key] {
 			continue
 		}
+		if len(c.metaSent) >= maxMetaSent {
+			c.metaSent = make(map[string]bool)
+		}
 		c.metaSent[key] = true
 		firstSeen = append(firstSeen, v)
 	}
@@ -678,14 +702,33 @@ func (c *client) send(values []message.SingleValueMapped) {
 	}
 }
 
-// write queues one frame for the client. A client with too many frames
-// waiting is closed, see maxPendingWrites, and write says so with false.
+// write queues one frame for the client, waiting first when too many
+// are queued already, see maxPendingWrites. false when the client is
+// stopped meanwhile, by a failed write or its close.
 func (c *client) write(payload []byte) bool {
-	if c.pendingWrites >= maxPendingWrites {
-		logger.GetLogger().Warn("Closing a websocket client that does not keep up", zap.String("Name", c.name), zap.Int("PendingWrites", c.pendingWrites))
-		c.conn.close("client does not keep up")
-		c.stop()
-		return false
+	// book the writes that finished meanwhile first: the scheduler's
+	// select takes inbox items and finished writes in no particular
+	// order
+	for c.pendingWrites > 0 {
+		select {
+		case err := <-c.written:
+			if !c.completed(err) {
+				return false
+			}
+			continue
+		default:
+		}
+		break
+	}
+	for c.pendingWrites >= maxPendingWrites {
+		select {
+		case err := <-c.written:
+			if !c.completed(err) {
+				return false
+			}
+		case <-c.done:
+			return false
+		}
 	}
 	c.pendingWrites++
 	c.conn.send(payload, func(err error) {

@@ -390,7 +390,7 @@ func (h *historyHandler) parseTimeRange(q url.Values) (from, to time.Time, err e
 func parseHistoryDuration(s string) (time.Duration, error) {
 	invalid := historyRequestError("duration parameter must be an ISO 8601 duration string (e.g. 'PT15M') or an integer number of seconds")
 	if seconds, err := strconv.ParseInt(s, 10, 64); err == nil {
-		if seconds <= 0 {
+		if seconds <= 0 || seconds > maxDurationSeconds {
 			return 0, invalid
 		}
 		return time.Duration(seconds) * time.Second, nil
@@ -410,11 +410,15 @@ func parseHistoryDuration(s string) (time.Duration, error) {
 		}
 		total += n * unit
 	}
-	if total <= 0 {
+	if total <= 0 || total > float64(maxDurationSeconds) {
 		return 0, invalid
 	}
 	return time.Duration(total * float64(time.Second)), nil
 }
+
+// maxDurationSeconds is as many seconds as a time.Duration holds, about
+// 292 years; more than that overflows and is refused.
+const maxDurationSeconds = int64(math.MaxInt64 / time.Second)
 
 // parseHistoryPaths reads the paths parameter: a comma separated list of
 // path[:method][:parameter...][|sourceRef]. The method defaults to average,

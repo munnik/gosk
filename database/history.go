@@ -165,11 +165,21 @@ func (db *PostgresqlDatabase) historyStrings(ctx context.Context, query string, 
 // to scan. SET LOCAL keeps the timeout to this transaction, so the pooled
 // connection goes back unchanged.
 func (db *PostgresqlDatabase) historyQuery(ctx context.Context, query string, arguments []any, scan func(rows pgx.Rows) error) error {
-	tx, err := db.GetConnection().BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	pool := db.connection(ctx)
+	if pool == nil || ctx.Err() != nil {
+		return historyError(ctx, errors.New("no database connection"))
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return historyError(ctx, err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() {
+		// the request's context may be gone by now; the rollback gets a
+		// little time of its own rather than none or forever
+		rollback, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}()
 
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)

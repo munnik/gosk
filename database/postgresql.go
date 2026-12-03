@@ -240,7 +240,11 @@ func (db *PostgresqlDatabase) recoverConnection() *pgxpool.Pool {
 		)
 		return nil
 	}
-	db.pool.Store(conn)
+	if displaced := db.pool.Swap(conn); displaced != nil {
+		// Close waits for the pool's connections to be released; the
+		// writers holding them are not held up for it
+		go displaced.Close()
+	}
 	return conn
 }
 

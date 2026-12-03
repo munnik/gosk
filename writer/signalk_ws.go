@@ -2,6 +2,7 @@ package writer
 
 import (
 	"encoding/json"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,10 @@ const (
 	// (pongs, requests) cannot extend it: a peer that answers pings but
 	// stops reading fails its next write and is closed.
 	WriteTimeout = PingInterval + PingWait
+	// maxPendingPongs bounds the pongs queued for a client that pings
+	// without reading; past it a ping goes unanswered, which RFC 6455
+	// allows when pings come faster than pongs go out.
+	maxPendingPongs = 16
 
 	// The per-connection options the stream URL carries, stored in the
 	// socket's session by the HTTP handler before the read loop starts
@@ -26,6 +31,7 @@ const (
 	sessionName             = "name"
 	sessionSubscribe        = "subscribe"
 	sessionSendCachedValues = "sendCachedValues"
+	sessionPendingPongs     = "pendingPongs"
 )
 
 // helloMessage is what the server says first on a new connection
@@ -150,7 +156,19 @@ func (h *Handler) OnClose(socket *gws.Conn, err error) {
 
 func (h *Handler) OnPing(socket *gws.Conn, payload []byte) {
 	_ = socket.SetReadDeadline(time.Now().Add(PingInterval + PingWait))
-	writeAsync(socket, gws.OpcodePong, payload, nil)
+	// the callbacks of one connection run one at a time, so the counter
+	// is made here without a race
+	pending, ok := socket.Session().Load(sessionPendingPongs)
+	if !ok {
+		pending = new(atomic.Int32)
+		socket.Session().Store(sessionPendingPongs, pending)
+	}
+	counter := pending.(*atomic.Int32)
+	if counter.Load() >= maxPendingPongs {
+		return
+	}
+	counter.Add(1)
+	writeAsync(socket, gws.OpcodePong, payload, func(error) { counter.Add(-1) })
 }
 
 func (h *Handler) OnPong(socket *gws.Conn, payload []byte) {

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/golang-migrate/migrate/v4"
@@ -70,17 +71,22 @@ type rawRow struct {
 
 type PostgresqlDatabase struct {
 	url             string
-	pool            *pgxpool.Pool
+	pool            atomic.Pointer[pgxpool.Pool]
 	connectionMutex sync.Mutex
-	queue           []queuedQuery
-	batchSize       int
-	rawBatch        []rawRow
-	rawBatchMutex   sync.Mutex
-	rawFlushMutex   sync.Mutex
-	lastFlush       time.Time
-	flushMutex      sync.Mutex
-	batchMutex      sync.Mutex
-	upgradeDone     bool
+	// recovery is the recovery of the pool in flight, if any, so that
+	// callers that find the pool unhealthy at the same time share one
+	// rather than each queueing for the mutex; see recoverConnection.
+	recoveryMutex sync.Mutex
+	recovery      *poolRecovery
+	queue         []queuedQuery
+	batchSize     int
+	rawBatch      []rawRow
+	rawBatchMutex sync.Mutex
+	rawFlushMutex sync.Mutex
+	lastFlush     time.Time
+	flushMutex    sync.Mutex
+	batchMutex    sync.Mutex
+	upgradeDone   bool
 	// See config.PostgresqlConfig.ExternalMigrations.
 	externalMigrations bool
 	databaseTimeout    time.Duration
@@ -144,9 +150,9 @@ func (db *PostgresqlDatabase) GetConnection() *pgxpool.Pool {
 // itself is shared work on its own time, see recoverConnection.
 func (db *PostgresqlDatabase) connection(ctx context.Context) *pgxpool.Pool {
 	// check if a connection exist and is pingable, return the connection on success
-	if db.pool != nil {
-		if err := db.pool.Ping(ctx); err == nil {
-			return db.pool
+	if pool := db.pool.Load(); pool != nil {
+		if err := pool.Ping(ctx); err == nil {
+			return pool
 		}
 		if ctx.Err() != nil {
 			// the caller's deadline, not the pool's health: give up
@@ -155,19 +161,46 @@ func (db *PostgresqlDatabase) connection(ctx context.Context) *pgxpool.Pool {
 		}
 	}
 
-	recovered := make(chan *pgxpool.Pool, 1)
-	go func() { recovered <- db.recoverConnection() }()
+	recovery := db.startRecovery()
 	select {
-	case pool := <-recovered:
-		return pool
+	case <-recovery.done:
+		return recovery.pool
 	case <-ctx.Done():
 		// the recovery goes on for the next caller
 		return nil
 	}
 }
 
-// recoverConnection migrates the database and makes the pool, once, under
-// the mutex; a caller that finds the pool healthy by then gets it.
+// poolRecovery is one run of recoverConnection: done is closed when pool
+// is set.
+type poolRecovery struct {
+	done chan struct{}
+	pool *pgxpool.Pool
+}
+
+// startRecovery returns the recovery in flight, or starts one: however
+// many callers find the pool unhealthy at once, one goroutine does the
+// work and they all wait for the same result.
+func (db *PostgresqlDatabase) startRecovery() *poolRecovery {
+	db.recoveryMutex.Lock()
+	defer db.recoveryMutex.Unlock()
+	if db.recovery != nil {
+		return db.recovery
+	}
+	recovery := &poolRecovery{done: make(chan struct{})}
+	db.recovery = recovery
+	go func() {
+		recovery.pool = db.recoverConnection()
+		db.recoveryMutex.Lock()
+		db.recovery = nil
+		db.recoveryMutex.Unlock()
+		close(recovery.done)
+	}()
+	return recovery
+}
+
+// recoverConnection migrates the database and makes the pool, under the
+// mutex; a caller that finds the pool healthy by then gets it.
 func (db *PostgresqlDatabase) recoverConnection() *pgxpool.Pool {
 	db.connectionMutex.Lock()
 	defer db.connectionMutex.Unlock()
@@ -181,9 +214,9 @@ func (db *PostgresqlDatabase) recoverConnection() *pgxpool.Pool {
 	}
 
 	// check again but now with lock to make sure the connection is not reestablished before acquiring the lock
-	if db.pool != nil {
-		if err := db.pool.Ping(context.Background()); err == nil {
-			return db.pool
+	if pool := db.pool.Load(); pool != nil {
+		if err := pool.Ping(context.Background()); err == nil {
+			return pool
 		}
 	}
 
@@ -207,7 +240,7 @@ func (db *PostgresqlDatabase) recoverConnection() *pgxpool.Pool {
 		)
 		return nil
 	}
-	db.pool = conn
+	db.pool.Store(conn)
 	return conn
 }
 
@@ -1116,9 +1149,8 @@ func (db *PostgresqlDatabase) flushRawBatch() {
 func (db *PostgresqlDatabase) invalidateConnection() {
 	db.connectionMutex.Lock()
 	defer db.connectionMutex.Unlock()
-	if db.pool != nil {
-		db.pool.Close()
-		db.pool = nil
+	if pool := db.pool.Swap(nil); pool != nil {
+		pool.Close()
 	}
 }
 

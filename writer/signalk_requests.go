@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/lxzan/gws"
 	"github.com/munnik/gosk/logger"
 	"go.uber.org/zap"
 )
@@ -111,11 +110,11 @@ func (m clientMessage) isSubscription() bool {
 }
 
 // reply writes an envelope to a stream client.
-func reply(socket *gws.Conn, r response) {
+func reply(c *client, r response) {
 	payload, err := json.Marshal(r)
 	if err != nil {
 		logger.GetLogger().Warn("Could not marshal a response", zap.Error(err))
 		return
 	}
-	socket.WriteAsync(gws.OpcodeText, payload, nil)
+	c.reply(payload)
 }

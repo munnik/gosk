@@ -103,7 +103,7 @@ func (s gwsSender) close(reason string) {
 func (h *Handler) OnOpen(socket *gws.Conn) {
 	name := h.getName(socket)
 	if conn, ok := h.sessions.Load(name); ok {
-		conn.WriteClose(1000, []byte("connection replaced"))
+		go conn.WriteClose(1000, []byte("connection replaced"))
 	}
 	_ = socket.SetReadDeadline(time.Now().Add(PingInterval + PingWait))
 	h.sessions.Store(name, socket)
@@ -150,7 +150,7 @@ func (h *Handler) OnClose(socket *gws.Conn, err error) {
 
 func (h *Handler) OnPing(socket *gws.Conn, payload []byte) {
 	_ = socket.SetReadDeadline(time.Now().Add(PingInterval + PingWait))
-	writeAsync(socket, gws.OpcodePong, nil, nil)
+	writeAsync(socket, gws.OpcodePong, payload, nil)
 }
 
 func (h *Handler) OnPong(socket *gws.Conn, payload []byte) {
@@ -163,6 +163,7 @@ func (h *Handler) OnPong(socket *gws.Conn, payload []byte) {
 // is logged.
 func (h *Handler) OnMessage(socket *gws.Conn, m *gws.Message) {
 	defer m.Close()
+	_ = socket.SetReadDeadline(time.Now().Add(PingInterval + PingWait))
 	name := h.getName(socket)
 	var parsed clientMessage
 	if err := json.Unmarshal(m.Bytes(), &parsed); err != nil {
@@ -191,7 +192,10 @@ func (h *Handler) OnMessage(socket *gws.Conn, m *gws.Message) {
 		return
 	}
 	if r, ok := parsed.answer(); ok {
-		reply(socket, r)
+		// through the scheduler, which bounds what waits for a client
+		if c, ok := h.clients.Load(name); ok {
+			reply(c, r)
+		}
 		return
 	}
 	if parsed.Updates != nil {

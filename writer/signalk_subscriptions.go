@@ -293,8 +293,19 @@ func (c *client) offer(m *message.Mapped) {
 // reads again or the socket's deadline closes it, which stops the client
 // and ends the wait.
 func (c *client) control(request subscribeRequest) {
+	c.post(request)
+}
+
+// reply hands the scheduler a frame to write as is: the envelope's answer
+// to a request. It goes the way of the values so that a client that does
+// not read cannot have it queued without bound; see maxPendingWrites.
+func (c *client) reply(payload []byte) {
+	c.post(payload)
+}
+
+func (c *client) post(item inboxItem) {
 	select {
-	case c.inbox <- request:
+	case c.inbox <- item:
 	case <-c.done:
 	}
 }
@@ -343,6 +354,8 @@ func (c *client) run(initial []subscription) {
 				c.handleMessage(item)
 			case subscribeRequest:
 				c.handleRequest(item)
+			case []byte:
+				c.write(item)
 			}
 		case <-t.channel():
 			c.handleDue()

@@ -47,7 +47,7 @@ const (
 	// otherwise collect every delta until the process ran out of memory.
 	// While the scheduler waits its inbox fills and messages for that
 	// connection are dropped; a client that is gone rather than slow
-	// fails its write at the socket's deadline, which stops it. A burst
+	// fails its write at WriteTimeout, which stops it. A burst
 	// larger than this (cached values of many contexts on connect) is
 	// therefore slowed down, not mistaken for a dead client.
 	maxPendingWrites = 256
@@ -286,8 +286,12 @@ func (c *client) offer(m *message.Mapped) {
 }
 
 // control hands the scheduler a subscribe or unsubscribe request. Unlike
-// a message it is never dropped: it waits for room, which only a starved
-// process makes it do.
+// a message it is never dropped: it waits for room. The inbox is only
+// full when the process is starved or the scheduler is waiting on a
+// client that does not read (see maxPendingWrites); the wait here then
+// holds that connection's read loop and nothing else, until the client
+// reads again or the socket's deadline closes it, which stops the client
+// and ends the wait.
 func (c *client) control(request subscribeRequest) {
 	select {
 	case c.inbox <- request:

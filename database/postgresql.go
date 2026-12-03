@@ -137,10 +137,11 @@ func (db *PostgresqlDatabase) GetConnection() *pgxpool.Pool {
 	return db.connection(context.Background())
 }
 
-// connection is GetConnection for a caller with a deadline: the pings that
-// check the pool stop when ctx does, so a request does not wait on a
-// stalled database longer than its own timeout. The pool itself is still
-// made with a background context, since every caller shares it.
+// connection is GetConnection for a caller with a deadline: the ping that
+// checks the pool stops when ctx does, and the caller waits for a
+// recovery of the pool only as long as ctx lets it, so a request does not
+// wait on a stalled database longer than its own timeout. The recovery
+// itself is shared work on its own time, see recoverConnection.
 func (db *PostgresqlDatabase) connection(ctx context.Context) *pgxpool.Pool {
 	// check if a connection exist and is pingable, return the connection on success
 	if db.pool != nil {
@@ -154,13 +155,22 @@ func (db *PostgresqlDatabase) connection(ctx context.Context) *pgxpool.Pool {
 		}
 	}
 
-	db.connectionMutex.Lock()
-	defer db.connectionMutex.Unlock()
-
-	if ctx.Err() != nil {
-		// the caller is gone; leave the shared work to one that is not
+	recovered := make(chan *pgxpool.Pool, 1)
+	go func() { recovered <- db.recoverConnection() }()
+	select {
+	case pool := <-recovered:
+		return pool
+	case <-ctx.Done():
+		// the recovery goes on for the next caller
 		return nil
 	}
+}
+
+// recoverConnection migrates the database and makes the pool, once, under
+// the mutex; a caller that finds the pool healthy by then gets it.
+func (db *PostgresqlDatabase) recoverConnection() *pgxpool.Pool {
+	db.connectionMutex.Lock()
+	defer db.connectionMutex.Unlock()
 
 	if err := db.UpgradeDatabase(); err != nil {
 		logger.GetLogger().Fatal(
@@ -172,13 +182,8 @@ func (db *PostgresqlDatabase) connection(ctx context.Context) *pgxpool.Pool {
 
 	// check again but now with lock to make sure the connection is not reestablished before acquiring the lock
 	if db.pool != nil {
-		if err := db.pool.Ping(ctx); err == nil {
+		if err := db.pool.Ping(context.Background()); err == nil {
 			return db.pool
-		}
-		if ctx.Err() != nil {
-			// the caller's deadline, not the pool's health: give up
-			// rather than rebuild a pool that may be fine
-			return nil
 		}
 	}
 

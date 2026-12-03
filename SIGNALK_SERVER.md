@@ -94,8 +94,8 @@ Requests in the stream get the envelope: `put` 405, `login`, `validate`,
 delta a client sends is ignored. A client that stops reading gets no
 further frames queued once 256 wait for it: its scheduler waits, its
 inbox of 1024 messages fills and later messages for that connection are
-dropped, until the client reads again or the socket's deadline (ping
-interval plus wait) closes it.
+dropped, until the client reads again or a frame to it fails to go out
+within 15 seconds, which closes it; answering pings does not extend that.
 
 ## The History API
 

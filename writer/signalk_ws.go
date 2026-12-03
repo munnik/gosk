@@ -14,6 +14,11 @@ import (
 const (
 	PingInterval = 5 * time.Second
 	PingWait     = 10 * time.Second
+	// WriteTimeout is how long one frame may take to go out. It is set
+	// per write, from the write queue itself, so what the peer sends
+	// (pongs, requests) cannot extend it: a peer that answers pings but
+	// stops reading fails its next write and is closed.
+	WriteTimeout = PingInterval + PingWait
 
 	// The per-connection options the stream URL carries, stored in the
 	// socket's session by the HTTP handler before the read loop starts
@@ -69,7 +74,20 @@ type gwsSender struct {
 }
 
 func (s gwsSender) send(payload []byte, done func(error)) {
-	s.socket.WriteAsync(gws.OpcodeText, payload, done)
+	writeAsync(s.socket, gws.OpcodeText, payload, done)
+}
+
+// writeAsync queues one frame on the connection's write queue, as gws's
+// WriteAsync does, giving it WriteTimeout from the moment it is written.
+// done, when given, gets the write's result.
+func writeAsync(socket *gws.Conn, opcode gws.Opcode, payload []byte, done func(error)) {
+	socket.Async(func() {
+		_ = socket.SetWriteDeadline(time.Now().Add(WriteTimeout))
+		err := socket.WriteMessage(opcode, payload)
+		if done != nil {
+			done(err)
+		}
+	})
 }
 
 // close disconnects a client the scheduler gave up on. The close frame is
@@ -87,7 +105,7 @@ func (h *Handler) OnOpen(socket *gws.Conn) {
 	if conn, ok := h.sessions.Load(name); ok {
 		conn.WriteClose(1000, []byte("connection replaced"))
 	}
-	_ = socket.SetDeadline(time.Now().Add(PingInterval + PingWait))
+	_ = socket.SetReadDeadline(time.Now().Add(PingInterval + PingWait))
 	h.sessions.Store(name, socket)
 	logger.GetLogger().Info(
 		"New websocket connection",
@@ -101,7 +119,7 @@ func (h *Handler) OnOpen(socket *gws.Conn) {
 		Self:      h.w.config.SelfContext,
 		Roles:     []string{"master", "main"},
 	})
-	socket.WriteMessage(gws.OpcodeText, hello)
+	writeAsync(socket, gws.OpcodeText, hello, nil)
 
 	mode, _ := socket.Session().Load(sessionSubscribe)
 	cached := h.w.cachedValues
@@ -131,12 +149,12 @@ func (h *Handler) OnClose(socket *gws.Conn, err error) {
 }
 
 func (h *Handler) OnPing(socket *gws.Conn, payload []byte) {
-	_ = socket.SetDeadline(time.Now().Add(PingInterval + PingWait))
-	_ = socket.WritePong(nil)
+	_ = socket.SetReadDeadline(time.Now().Add(PingInterval + PingWait))
+	writeAsync(socket, gws.OpcodePong, nil, nil)
 }
 
 func (h *Handler) OnPong(socket *gws.Conn, payload []byte) {
-	_ = socket.SetDeadline(time.Now().Add(PingInterval + PingWait))
+	_ = socket.SetReadDeadline(time.Now().Add(PingInterval + PingWait))
 }
 
 // OnMessage handles what a client sends: subscribe and unsubscribe
@@ -204,7 +222,7 @@ func (h *Handler) ping() {
 		h.sessions.Range(func(key string, conn *gws.Conn) bool {
 			// asynchronously, so one connection whose write is stuck
 			// does not hold back the pings of the others
-			conn.WriteAsync(gws.OpcodePing, []byte("Ping"), nil)
+			writeAsync(conn, gws.OpcodePing, []byte("Ping"), nil)
 			return true
 		})
 	}

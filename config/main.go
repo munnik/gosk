@@ -256,6 +256,12 @@ type MappingConfig struct {
 	// keys in Diagnostics mean the same for every sensor.
 	DiagnosticDetails         map[string]string `mapstructure:"diagnosticDetails"`
 	CompiledDiagnosticDetails map[string]*vm.Program
+	// Warnings throttles the warnings a run of this mapping can raise
+	// with every message it sees (an expression that fails on a broken
+	// reading, say), so that a sensor stuck on the same bad value does
+	// not fill the journal. Set alongside CompiledExpression when the
+	// mapping is precompiled; nil throttles nothing.
+	Warnings *logger.Throttle
 }
 
 func (m *MappingConfig) verify() {

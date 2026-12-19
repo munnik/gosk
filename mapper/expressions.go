@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"time"
 
 	"github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/vm"
@@ -308,6 +309,10 @@ func precompileMapping(mc *config.MappingConfig) {
 	}
 
 	precompileDiagnostics(mc)
+
+	if mc.Warnings == nil {
+		mc.Warnings = logger.NewThrottle(time.Minute)
+	}
 }
 
 func runExpr(env ExpressionEnvironment, mappingConfig *config.MappingConfig) (interface{}, error) {
@@ -330,7 +335,7 @@ func runExpr(env ExpressionEnvironment, mappingConfig *config.MappingConfig) (in
 	// the compiled program exists, let's run it
 	output, err := runVM(mappingConfig.CompiledExpression, env)
 	if err != nil {
-		logger.GetLogger().Warn(
+		mappingConfig.Warnings.Warn(
 			"Could not run the mapping expression",
 			zap.String("Expression", mappingConfig.Expression),
 			zap.String("Environment", fmt.Sprintf("%+v", env)),

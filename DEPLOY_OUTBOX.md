@@ -1,9 +1,12 @@
 # Deploying the outbox and dropping the UUIDs
 
-> This is the plan for the full `transfer-outbox` branch, which replaces the
-> count protocol. The `transfer-outbox-bridge` branch, which runs the two
-> side by side, is described in `OUTBOX_BRIDGE.md`; its migrations are a
-> subset of the ones below and nothing here about dropping applies to it.
+> This is the plan for the full outbox, which replaces the count protocol.
+> It was written for the `transfer-outbox` branch, which reached `master`
+> through PR #33 (`release-outbox`, merged 2026-10-31); the branch names
+> below date from then. The intermediate stage that ran the two protocols
+> side by side, the former `transfer-outbox-bridge` branch (merged as PR
+> #28), is described in `OUTBOX_BRIDGE.md`; its migrations were a subset of
+> the ones below and nothing here about dropping applied to it.
 
 This version of gosk replaces the count-based transfer protocol
 (`gosk transfer request` / `respond`) with an outbox (`gosk transfer send` /
@@ -61,8 +64,8 @@ of a seed.
 
 ## 1. Build and test gosk
 
-From this branch (`transfer-outbox`, which already contains
-`timescale-columnstore`).
+From the `transfer-outbox` branch, which already contained
+`timescale-columnstore` (both are on `master` since PR #33).
 
 Note what that inclusion means: a production database that has never had a
 columnstore policy has every `mapped_data` chunk uncompressed, and whatever
@@ -76,7 +79,7 @@ older than 60 days in the background from then on: a rewrite of the whole
 historical dataset, spread over the policy's runs, on a pool that has to
 have the room for it. Reclaim snapshot space first if the pool is tight,
 and treat the columnstore as its own decision, not a side effect of this
-one: it can be left out by rebasing this branch without
+one: it could have been left out by rebasing the branch without
 `timescale-columnstore`.
 
 ```sh

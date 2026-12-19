@@ -26,7 +26,7 @@
 
           src = self;
 
-          vendorHash = "sha256-IYFGSJNw1XiX//BXo/lG84AJpMLYPDfuZxESX1OeB3o=";
+          vendorHash = "sha256-hXEQgkNZ97qyrNRWpr9mLbUtaM8Pk8bY4gvFCTfsph4=";
 
           # Off for the package that gets installed, on for the flake
           # check. database/'s suite starts its own PostgreSQL and needs the
